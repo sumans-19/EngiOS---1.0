@@ -5,8 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../models/system_telemetry.dart';
 import '../services/system_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/telemetry/cpu_ram_gauge.dart';
+import '../widgets/telemetry/system_info_chip.dart';
 import 'mode_selection_screen.dart';
 
 /// -----------------------------------------------------------------------
@@ -182,6 +185,20 @@ class _TopNavBar extends StatelessWidget {
           const SizedBox(width: 24),
           _ModeSwitcher(onSelected: onModeSelected),
           const Spacer(),
+          Consumer<SystemService>(
+            builder: (context, svc, _) => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                OsKernelChip(hostInfo: svc.hostInfo),
+                const SizedBox(width: 8),
+                DockerStatusChip(
+                  isActive: svc.dockerActive,
+                  onTap: () => svc.checkDockerStatus(),
+                ),
+                const SizedBox(width: 16),
+              ],
+            ),
+          ),
           OutlinedButton.icon(
             onPressed: onQuickLock,
             icon: const Icon(Icons.lock_clock_rounded, size: 15),
@@ -423,6 +440,8 @@ class _DashboardTabContent extends StatelessWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const _TelemetryHud(),
+              const SizedBox(height: 20),
               const _ActiveRoleBanner(),
               const SizedBox(height: 20),
               const _QuickLauncherGrid(),
@@ -449,6 +468,91 @@ class _DashboardTabContent extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+/// -----------------------------------------------------------------------
+/// _TelemetryHud — live CPU / RAM / Disk / Docker metrics panel.
+/// -----------------------------------------------------------------------
+class _TelemetryHud extends StatelessWidget {
+  const _TelemetryHud();
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<SystemMetrics>(
+      stream: context.read<SystemService>().metricsStream,
+      initialData: context.read<SystemService>().lastMetrics,
+      builder: (context, snap) {
+        final m = snap.data ?? SystemMetrics.empty();
+        return Container(
+          padding: const EdgeInsets.all(20),
+          decoration: AppDecorations.flatPanel(radius: 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('System Telemetry',
+                  style: AppTheme.monoStyle(AppColors.textSecondaryDark, size: 11.5, weight: FontWeight.w600)),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  DualRingGauge(cpuPercent: m.cpuUsagePercent, ramPercent: m.memUsagePercent),
+                  const SizedBox(width: 24),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _MetricRow(label: 'CPU', value: '${m.cpuUsagePercent.toStringAsFixed(1)}%'),
+                        const SizedBox(height: 8),
+                        _MetricRow(
+                            label: 'RAM',
+                            value: '${m.usedMemGb.toStringAsFixed(1)} / ${m.totalMemGb.toStringAsFixed(1)} GB'),
+                        const SizedBox(height: 8),
+                        if (m.diskUsagePercent != null)
+                          _MetricRow(label: 'Disk', value: '${m.diskUsagePercent!.toStringAsFixed(1)}%'),
+                        const SizedBox(height: 8),
+                        _MetricRow(
+                          label: 'Docker',
+                          value: m.isDockerRunning ? 'Running' : 'Stopped',
+                          valueColor: m.isDockerRunning ? AppColors.emerald : AppColors.amber,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _MetricRow extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color? valueColor;
+
+  const _MetricRow({required this.label, required this.value, this.valueColor});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 60,
+          child: Text(label,
+              style: const TextStyle(color: AppColors.textSecondaryDark, fontSize: 12.5)),
+        ),
+        Expanded(
+          child: Text(
+            value,
+            style: AppTheme.monoStyle(valueColor ?? AppColors.textPrimaryDark,
+                size: 12.5, weight: FontWeight.w600),
+          ),
+        ),
+      ],
     );
   }
 }

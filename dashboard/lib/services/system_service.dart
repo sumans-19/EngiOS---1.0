@@ -4,11 +4,14 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-/// -----------------------------------------------------------------------
-/// SystemStats
-/// -----------------------------------------------------------------------
-/// Lightweight value object surfaced to dashboard widgets.
-/// -----------------------------------------------------------------------
+import '../models/system_telemetry.dart';
+
+// ---------------------------------------------------------------------------
+// SystemStats
+// ---------------------------------------------------------------------------
+// Lightweight value object surfaced to dashboard widgets.
+// Kept for backward compatibility with cs_dashboard_screen.dart.
+// ---------------------------------------------------------------------------
 class SystemStats {
   final double cpuUsagePercent;
   final double ramUsagePercent;
@@ -65,23 +68,30 @@ class ProcessResult2 {
       );
 }
 
-/// -----------------------------------------------------------------------
-/// SystemService
-/// -----------------------------------------------------------------------
-/// Bridges the EngiOS Flutter shell to the underlying Linux host:
-///   • Role spawning via the Python `spawn_role.py` control script
-///   • Desktop application launching (code, gnome-terminal, docker, ...)
-///   • Docker daemon health checks via systemd
-///   • CPU / RAM telemetry for dashboard widgets (reads /proc when
-///     available, falls back to mocked data on non-Linux platforms)
-///
-/// Exposed as a ChangeNotifier so widgets can `context.watch<SystemService>()`
-/// and rebuild automatically whenever state changes.
-/// -----------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// SystemService
+// ---------------------------------------------------------------------------
+// Bridges the EngiOS Flutter shell to the underlying Linux host:
+//   • Role spawning via the Python `spawn_role.py` control script
+//   • Desktop application launching (code, gnome-terminal, docker, ...)
+//   • Docker daemon health checks via systemd
+//   • CPU / RAM / Disk telemetry for dashboard widgets (reads /proc when
+//     available, falls back to mocked data on non-Linux platforms)
+//   • Host info (OS name, kernel, hostname, uptime, architecture)
+//   • SystemMetrics stream for real-time telemetry consumers
+//
+// Exposed as a ChangeNotifier so widgets can `context.watch<SystemService>()`
+// and rebuild automatically whenever state changes.
+// ---------------------------------------------------------------------------
 class SystemService extends ChangeNotifier {
   static const String _tag = 'SystemService';
 
-  // ---- Public observable state -----------------------------------------
+  // ---- Constructor ---------------------------------------------------------
+  SystemService() {
+    Future.microtask(() => initHostInfo());
+  }
+
+  // ---- Public observable state ---------------------------------------------
   bool _isBusy = false;
   bool get isBusy => _isBusy;
 
@@ -97,15 +107,27 @@ class SystemService extends ChangeNotifier {
   final List<String> _logBuffer = <String>[];
   List<String> get logBuffer => List.unmodifiable(_logBuffer);
 
+  // ---- Host info -----------------------------------------------------------
+  HostInfo _hostInfo = HostInfo.unknown();
+  HostInfo get hostInfo => _hostInfo;
+
+  // ---- Metrics -------------------------------------------------------------
+  SystemMetrics _lastMetrics = SystemMetrics.empty();
+  SystemMetrics get lastMetrics => _lastMetrics;
+
+  final _metricsController = StreamController<SystemMetrics>.broadcast();
+  Stream<SystemMetrics> get metricsStream => _metricsController.stream;
+
+  // ---- Internal state ------------------------------------------------------
   Timer? _statsTimer;
 
-  // Previous /proc/stat CPU sample, used to compute a delta-based
-  // percentage rather than a noisy instantaneous snapshot.
-  List<int>? _prevCpuSample;
+  // Delta-based CPU tracking (8-field /proc/stat parse).
+  int _prevTotal = 0;
+  int _prevIdle = 0;
 
-  // -----------------------------------------------------------------
+  // -------------------------------------------------------------------------
   // Logging helpers
-  // -----------------------------------------------------------------
+  // -------------------------------------------------------------------------
   void _log(String message, {bool isError = false}) {
     final stamped = '[${DateTime.now().toIso8601String()}] $message';
     _logBuffer.add(stamped);
@@ -124,9 +146,105 @@ class SystemService extends ChangeNotifier {
     notifyListeners();
   }
 
-  // -----------------------------------------------------------------
+  // -------------------------------------------------------------------------
+  // initHostInfo
+  // -------------------------------------------------------------------------
+  /// Reads host metadata (OS name, kernel, hostname, uptime, architecture)
+  /// from the system and stores it in [hostInfo]. Notifies listeners when
+  /// done. Safe to call multiple times; each call refreshes the data.
+  Future<void> initHostInfo() async {
+    try {
+      if (Platform.isLinux) {
+        // --- OS name from /etc/os-release -----------------------------------
+        String osName = 'EngiOS (Arch Linux Base)';
+        try {
+          final osReleaseFile = File('/etc/os-release');
+          if (await osReleaseFile.exists()) {
+            final content = await osReleaseFile.readAsString();
+            final match =
+                RegExp(r'PRETTY_NAME="([^"]+)"').firstMatch(content);
+            if (match != null) {
+              osName = match.group(1)!;
+            }
+          }
+        } catch (e) {
+          _log('initHostInfo: could not read /etc/os-release: $e',
+              isError: true);
+        }
+
+        // --- Kernel version from uname -r ------------------------------------
+        String kernelVersion = 'unknown';
+        try {
+          final unameR =
+              await Process.run('uname', ['-r'], runInShell: false);
+          if (unameR.exitCode == 0) {
+            kernelVersion = unameR.stdout.toString().trim();
+          }
+        } catch (e) {
+          _log('initHostInfo: uname -r failed: $e', isError: true);
+        }
+
+        // --- Hostname --------------------------------------------------------
+        final hostname = Platform.localHostname;
+
+        // --- Uptime from /proc/uptime ----------------------------------------
+        Duration uptime = Duration.zero;
+        try {
+          final uptimeFile = File('/proc/uptime');
+          if (await uptimeFile.exists()) {
+            final content = await uptimeFile.readAsString();
+            final firstField = content.trim().split(RegExp(r'\s+')).first;
+            final secs = double.tryParse(firstField);
+            if (secs != null) {
+              uptime = Duration(seconds: secs.toInt());
+            }
+          }
+        } catch (e) {
+          _log('initHostInfo: could not read /proc/uptime: $e', isError: true);
+        }
+
+        // --- Architecture from uname -m --------------------------------------
+        String architecture = 'unknown';
+        try {
+          final unameM =
+              await Process.run('uname', ['-m'], runInShell: false);
+          if (unameM.exitCode == 0) {
+            architecture = unameM.stdout.toString().trim();
+          }
+        } catch (e) {
+          _log('initHostInfo: uname -m failed: $e', isError: true);
+        }
+
+        _hostInfo = HostInfo(
+          osName: osName,
+          kernelVersion: kernelVersion,
+          hostname: hostname,
+          uptime: uptime,
+          architecture: architecture,
+        );
+      } else {
+        // Non-Linux: safe mock defaults
+        _hostInfo = HostInfo(
+          osName: Platform.isWindows ? 'Windows (dev mode)' : 'macOS (dev mode)',
+          kernelVersion: 'n/a',
+          hostname: Platform.localHostname,
+          uptime: Duration.zero,
+          architecture: 'x86_64',
+        );
+      }
+    } catch (e, stack) {
+      _log('initHostInfo unexpected error: $e', isError: true);
+      _log(stack.toString(), isError: true);
+      _hostInfo = HostInfo.unknown();
+    }
+
+    notifyListeners();
+    _log('initHostInfo complete: $_hostInfo');
+  }
+
+  // -------------------------------------------------------------------------
   // spawnRole
-  // -----------------------------------------------------------------
+  // -------------------------------------------------------------------------
   /// Executes the EngiOS role-spawning control script for the given
   /// [mode] (e.g. "developer", "sysadmin", "kiosk").
   ///
@@ -145,35 +263,50 @@ class SystemService extends ChangeNotifier {
     _setBusy(true);
     _lastError = null;
 
-    final home = Platform.environment['HOME'] ?? '';
+    final home = Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        '';
     final systemScript = '/usr/share/engios/scripts/spawn_role.py';
     final userScript = '$home/EngiOS/scripts/roles/spawn_role.py';
+    final devScript = '$home/EngiOS---1.0/scripts/roles/spawn_role.py';
 
-    final candidatePaths = <String>[systemScript, userScript];
+    final currentDir = Directory.current.path;
+    final relScript1 = '$currentDir/../scripts/roles/spawn_role.py';
+    final relScript2 = '$currentDir/scripts/roles/spawn_role.py';
+
+    final candidatePaths = <String>[
+      relScript1,
+      relScript2,
+      devScript,
+      userScript,
+      systemScript,
+    ];
     String? resolvedScript;
 
     for (final path in candidatePaths) {
-      if (await File(path).exists()) {
-        resolvedScript = path;
+      final f = File(path);
+      if (await f.exists()) {
+        resolvedScript = f.path;
         break;
       }
     }
 
     if (resolvedScript == null) {
-      final msg =
-          'spawn_role.py not found at "$systemScript" or "$userScript"';
+      final msg = 'spawn_role.py not found in candidate paths: $candidatePaths';
       _log(msg, isError: true);
       _lastError = msg;
       _setBusy(false);
       return ProcessResult2.failure(msg);
     }
 
+    final pythonExe = Platform.isWindows ? 'python' : 'python3';
+
     try {
-      _log('Spawning role "$mode" via $resolvedScript');
+      _log('Spawning role "$mode" via $resolvedScript ($pythonExe)');
       final result = await Process.run(
-        'python3',
+        pythonExe,
         [resolvedScript, mode],
-        runInShell: false,
+        runInShell: Platform.isWindows,
       );
 
       final stdoutStr = result.stdout.toString().trim();
@@ -207,9 +340,9 @@ class SystemService extends ChangeNotifier {
     }
   }
 
-  // -----------------------------------------------------------------
+  // -------------------------------------------------------------------------
   // launchApp
-  // -----------------------------------------------------------------
+  // -------------------------------------------------------------------------
   /// Launches a desktop application asynchronously (fire-and-forget from
   /// the caller's perspective) using `Process.start`, so long-running GUI
   /// apps (VS Code, gnome-terminal, Docker Desktop, etc.) don't block the
@@ -263,9 +396,9 @@ class SystemService extends ChangeNotifier {
     }
   }
 
-  // -----------------------------------------------------------------
+  // -------------------------------------------------------------------------
   // checkDockerStatus
-  // -----------------------------------------------------------------
+  // -------------------------------------------------------------------------
   /// Runs `systemctl is-active docker` and reports whether the Docker
   /// daemon unit is currently active. Updates [dockerActive] and notifies
   /// listeners regardless of outcome.
@@ -302,29 +435,51 @@ class SystemService extends ChangeNotifier {
     }
   }
 
-  // -----------------------------------------------------------------
+  // -------------------------------------------------------------------------
   // getSystemStats
-  // -----------------------------------------------------------------
-  /// Returns current CPU and RAM utilization for dashboard widgets.
+  // -------------------------------------------------------------------------
+  /// Returns current CPU, RAM, and disk utilization for dashboard widgets.
   ///
-  /// On Linux, reads real values from `/proc/stat` (CPU, delta-based) and
-  /// `/proc/meminfo` (RAM). On any other platform, or if `/proc` is
-  /// unavailable/unreadable, falls back to a plausible mocked sample so
-  /// the UI never breaks in development (e.g. on macOS/Windows).
+  /// On Linux, reads real values from `/proc/stat` (CPU, delta-based),
+  /// `/proc/meminfo` (RAM), and `df -P /` (disk). On any other platform,
+  /// or if `/proc` is unavailable/unreadable, falls back to a plausible
+  /// mocked sample so the UI never breaks in development (e.g. macOS/Windows).
+  ///
+  /// Also populates [lastMetrics] and emits to [metricsStream].
   Future<SystemStats> getSystemStats() async {
     try {
       if (Platform.isLinux) {
-        final cpu = await _readCpuUsageFromProc();
+        final cpu = await _readCpuPercent();
         final ram = await _readRamUsageFromProc();
+        final disk = await _readDiskUsagePercent();
 
-        if (cpu != null && ram != null) {
+        if (ram != null) {
+          final totalKb = ram.totalKb;
+          final usedKb = ram.usedKb;
+          final availKb = ram.availKb;
+          final memPct = ram.percent;
+
           _lastStats = SystemStats(
             cpuUsagePercent: cpu,
-            ramUsagePercent: ram.percent,
-            totalRamMb: ram.totalMb,
-            usedRamMb: ram.usedMb,
+            ramUsagePercent: memPct,
+            totalRamMb: totalKb / 1024,
+            usedRamMb: usedKb / 1024,
             timestamp: DateTime.now(),
           );
+
+          final metrics = SystemMetrics(
+            cpuUsagePercent: cpu,
+            totalMemBytes: totalKb * 1024,
+            usedMemBytes: usedKb * 1024,
+            availableMemBytes: availKb * 1024,
+            memUsagePercent: memPct,
+            diskUsagePercent: disk,
+            isDockerRunning: _dockerActive,
+            timestamp: DateTime.now(),
+          );
+          _lastMetrics = metrics;
+          _metricsController.add(metrics);
+
           notifyListeners();
           return _lastStats;
         }
@@ -333,6 +488,9 @@ class SystemService extends ChangeNotifier {
       // Fallback: mocked stats for non-Linux dev environments or read
       // failures, so widgets always have something sane to render.
       _lastStats = _mockStats();
+      final mock = _mockMetrics();
+      _lastMetrics = mock;
+      _metricsController.add(mock);
       notifyListeners();
       return _lastStats;
     } catch (e, stack) {
@@ -341,6 +499,9 @@ class SystemService extends ChangeNotifier {
       _log(stack.toString(), isError: true);
       _lastError = msg;
       _lastStats = _mockStats();
+      final mock = _mockMetrics();
+      _lastMetrics = mock;
+      _metricsController.add(mock);
       notifyListeners();
       return _lastStats;
     }
@@ -361,60 +522,65 @@ class SystemService extends ChangeNotifier {
     _log('Stopped stats polling');
   }
 
-  // -----------------------------------------------------------------
+  // -------------------------------------------------------------------------
   // /proc readers (Linux only)
-  // -----------------------------------------------------------------
-  Future<double?> _readCpuUsageFromProc() async {
+  // -------------------------------------------------------------------------
+
+  /// Reads CPU usage as a percentage using an 8-field delta calculation.
+  ///
+  /// /proc/stat line format:
+  ///   cpu user nice system idle iowait irq softirq steal
+  ///   (indices 0..7 after stripping the "cpu" label)
+  ///
+  /// idle  = values[3] (idle) + values[4] (iowait)
+  /// total = sum of all 8 fields
+  /// usage = (deltaTotal - deltaIdle) / deltaTotal * 100
+  Future<double> _readCpuPercent() async {
     try {
       final file = File('/proc/stat');
-      if (!await file.exists()) return null;
+      if (!await file.exists()) return 0.0;
 
       final lines = await file.readAsLines();
       final cpuLine = lines.firstWhere(
         (l) => l.startsWith('cpu '),
         orElse: () => '',
       );
-      if (cpuLine.isEmpty) return null;
+      if (cpuLine.isEmpty) return 0.0;
 
-      // Format: cpu  user nice system idle iowait irq softirq steal guest guest_nice
-      final values = cpuLine
-          .substring(3)
-          .trim()
-          .split(RegExp(r'\s+'))
-          .map((s) => int.tryParse(s) ?? 0)
-          .toList();
+      // Strip the leading "cpu" label and parse up to 8 numeric fields.
+      final raw = cpuLine.substring(3).trim().split(RegExp(r'\s+'));
+      final values = raw.take(8).map((s) => int.tryParse(s) ?? 0).toList();
 
-      if (values.length < 4) return null;
+      if (values.length < 5) return 0.0;
 
-      final idleTime = values[3] + (values.length > 4 ? values[4] : 0);
+      // idle = idle + iowait (fields 3 & 4)
+      final idleTime = values[3] + values[4];
       final totalTime = values.fold<int>(0, (sum, v) => sum + v);
 
-      if (_prevCpuSample == null) {
-        // First sample: nothing to diff against yet. Store and return a
-        // conservative estimate; the next poll will be accurate.
-        _prevCpuSample = [totalTime, idleTime];
+      if (_prevTotal == 0 && _prevIdle == 0) {
+        // First sample: store baseline, return 0 (not enough data to diff).
+        _prevTotal = totalTime;
+        _prevIdle = idleTime;
         return 0.0;
       }
 
-      final prevTotal = _prevCpuSample![0];
-      final prevIdle = _prevCpuSample![1];
+      final deltaTotal = totalTime - _prevTotal;
+      final deltaIdle = idleTime - _prevIdle;
 
-      final totalDelta = totalTime - prevTotal;
-      final idleDelta = idleTime - prevIdle;
+      _prevTotal = totalTime;
+      _prevIdle = idleTime;
 
-      _prevCpuSample = [totalTime, idleTime];
+      if (deltaTotal <= 0) return 0.0;
 
-      if (totalDelta <= 0) return 0.0;
-
-      final usage = (1 - (idleDelta / totalDelta)) * 100;
+      final usage = ((deltaTotal - deltaIdle) / deltaTotal) * 100;
       return usage.clamp(0.0, 100.0);
     } catch (e) {
       _log('Error reading /proc/stat: $e', isError: true);
-      return null;
+      return 0.0;
     }
   }
 
-  Future<({double percent, double totalMb, double usedMb})?>
+  Future<({double percent, int totalKb, int usedKb, int availKb})?>
       _readRamUsageFromProc() async {
     try {
       final file = File('/proc/meminfo');
@@ -438,17 +604,51 @@ class SystemService extends ChangeNotifier {
       }
 
       final usedKb = totalKb - availableKb;
-      final totalMb = totalKb / 1024;
-      final usedMb = usedKb / 1024;
       final percent = (usedKb / totalKb) * 100;
 
-      return (percent: percent.clamp(0.0, 100.0), totalMb: totalMb, usedMb: usedMb);
+      return (
+        percent: percent.clamp(0.0, 100.0),
+        totalKb: totalKb,
+        usedKb: usedKb,
+        availKb: availableKb,
+      );
     } catch (e) {
       _log('Error reading /proc/meminfo: $e', isError: true);
       return null;
     }
   }
 
+  /// Reads disk usage percentage for the root filesystem using `df -P /`.
+  ///
+  /// Parses the POSIX-format output; the 5th field (Use%) in the data row
+  /// contains the percentage with a trailing `%` character which is stripped.
+  /// Returns `null` on non-Linux platforms or on any parse/process failure.
+  Future<double?> _readDiskUsagePercent() async {
+    if (!Platform.isLinux) return null;
+    try {
+      final result = await Process.run('df', ['-P', '/'], runInShell: false);
+      if (result.exitCode != 0) return null;
+
+      final lines = result.stdout.toString().trim().split('\n');
+      // First line is the header; the data row is the second line.
+      if (lines.length < 2) return null;
+
+      final fields = lines[1].trim().split(RegExp(r'\s+'));
+      // POSIX df -P fields: Filesystem 1024-blocks Used Available Capacity% Mounted
+      if (fields.length < 5) return null;
+
+      final useField = fields[4].replaceAll('%', '');
+      final pct = double.tryParse(useField);
+      return pct?.clamp(0.0, 100.0);
+    } catch (e) {
+      _log('Error reading disk usage via df: $e', isError: true);
+      return null;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Mock fallbacks
+  // -------------------------------------------------------------------------
   SystemStats _mockStats() {
     final rand = DateTime.now().millisecondsSinceEpoch % 100;
     final cpu = 15 + (rand % 40).toDouble();
@@ -463,9 +663,33 @@ class SystemService extends ChangeNotifier {
     );
   }
 
+  SystemMetrics _mockMetrics() {
+    final rand = DateTime.now().millisecondsSinceEpoch % 100;
+    final cpu = 15.0 + (rand % 40);
+    const totalBytes = 17179869184; // 16 GB
+    final usedBytes = (totalBytes * (0.35 + (rand % 30) / 100)).toInt();
+    final availBytes = totalBytes - usedBytes;
+    final memPct = (usedBytes / totalBytes) * 100;
+    final diskPct = 30.0 + (rand % 50);
+    return SystemMetrics(
+      cpuUsagePercent: cpu,
+      totalMemBytes: totalBytes,
+      usedMemBytes: usedBytes,
+      availableMemBytes: availBytes,
+      memUsagePercent: memPct.clamp(0.0, 100.0),
+      diskUsagePercent: diskPct.clamp(0.0, 100.0),
+      isDockerRunning: _dockerActive,
+      timestamp: DateTime.now(),
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // dispose
+  // -------------------------------------------------------------------------
   @override
   void dispose() {
     stopStatsPolling();
+    _metricsController.close();
     super.dispose();
   }
 }
