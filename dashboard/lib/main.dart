@@ -1,3 +1,4 @@
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -11,13 +12,6 @@ void main() {
   runApp(const EngiOSApp());
 }
 
-/// -----------------------------------------------------------------------
-/// EngiOSApp
-/// -----------------------------------------------------------------------
-/// Root widget for EngiOS. Wires up the single shared [SystemService]
-/// instance via Provider, applies the dark engineering theme, and defines
-/// the app's named route table.
-/// -----------------------------------------------------------------------
 class EngiOSApp extends StatelessWidget {
   const EngiOSApp({super.key});
 
@@ -26,18 +20,40 @@ class EngiOSApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ChangeNotifierProvider<SystemService>(
-      create: (_) => SystemService(),
-      child: MaterialApp(
-        title: 'EngiOS',
-        debugShowCheckedModeBanner: false,
-        theme: AppTheme.darkTheme,
-        darkTheme: AppTheme.darkTheme,
-        themeMode: ThemeMode.dark,
-        initialRoute: modeSelectRoute,
-        routes: {
-          modeSelectRoute: (context) => const ModeSelectionScreen(),
-          csDashboardRoute: (context) => const CSDashboardScreen(),
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider<SystemService>(
+          create: (_) => SystemService(),
+        ),
+        ChangeNotifierProvider<EngiOSThemeProvider>(
+          create: (_) => EngiOSThemeProvider(),
+        ),
+      ],
+      child: Consumer<EngiOSThemeProvider>(
+        builder: (context, themeProvider, child) {
+          final palette = themeProvider.palette;
+          final appTheme = AppTheme.themeFor(palette);
+
+          return MaterialApp(
+            title: 'EngiOS',
+            debugShowCheckedModeBanner: false,
+
+            // Dynamic application theme
+            theme: appTheme,
+            darkTheme: appTheme,
+            themeMode: palette.isLight
+                ? ThemeMode.light
+                : ThemeMode.dark,
+
+            // Existing navigation
+            initialRoute: modeSelectRoute,
+            routes: {
+              modeSelectRoute: (context) =>
+                  const ModeSelectionScreen(),
+              csDashboardRoute: (context) =>
+                  const CSDashboardScreen(),
+            },
+          );
         },
       ),
     );
