@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
 
 import '../services/system_service.dart';
@@ -308,7 +309,7 @@ class _ModeSelectionScreenState extends State<ModeSelectionScreen>
                           child: Column(
                             children: [
                               _TopSystemBar(
-                                dockerActive: systemService.dockerActive,
+                                systemService: systemService,
                                 palette: palette,
                               ),
                               const Spacer(flex: 3),
@@ -340,16 +341,129 @@ class _ModeSelectionScreenState extends State<ModeSelectionScreen>
   }
 }
 
-class _TopSystemBar extends StatelessWidget {
-  final bool dockerActive;
+class _SettingsButton extends StatefulWidget {
   final EngiOSPalette palette;
 
-  const _TopSystemBar({required this.dockerActive, required this.palette});
+  const _SettingsButton({required this.palette});
+
+  @override
+  State<_SettingsButton> createState() => _SettingsButtonState();
+}
+
+class _SettingsButtonState extends State<_SettingsButton> {
+  bool _hovered = false;
+
+  void _openSettingsNotice() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(
+          'ENGIOS // SYSTEM SETTINGS',
+          style: _victorMonoStyle(
+            widget.palette.textPrimary,
+            size: 14,
+            weight: FontWeight.w600,
+          ),
+        ),
+        content: Text(
+          'The System Settings panel is being prepared.',
+          style: _victorMonoStyle(
+            widget.palette.textSecondary,
+            size: 12,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('CLOSE'),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final palette = widget.palette;
+
+    return Tooltip(
+      message: 'System Settings',
+      waitDuration: const Duration(milliseconds: 350),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: _openSettingsNotice,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: _hovered
+                  ? palette.accent.withValues(alpha: 0.12)
+                  : Colors.transparent,
+              border: Border.all(
+                color: palette.border.withValues(
+                  alpha: _hovered ? 0.95 : 0.75,
+                ),
+              ),
+              borderRadius: BorderRadius.circular(8),
+              boxShadow: _hovered
+                  ? [
+                      BoxShadow(
+                        color: palette.resolvedAccentGlow.withValues(
+                          alpha: 0.18,
+                        ),
+                        blurRadius: 12,
+                      ),
+                    ]
+                  : const [],
+            ),
+            child: Icon(
+              Icons.settings_rounded,
+              size: 18,
+              color: _hovered ? palette.textPrimary : palette.accent,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TopSystemBar extends StatelessWidget {
+  final SystemService systemService;
+  final EngiOSPalette palette;
+
+  const _TopSystemBar({
+    required this.systemService,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    // Status colours intentionally stay consistent across all EngiOS themes.
+    const onlineColor = Color(0xFF22C55E);
+    const offlineColor = Color(0xFFEF4444);
+
+    final dockerColor = systemService.dockerActive
+        ? onlineColor
+        : offlineColor;
+
+    final hostname = systemService.hostInfo.hostname.trim().isEmpty
+        ? 'UNKNOWN'
+        : systemService.hostInfo.hostname.trim();
+
+    final statusStyle = _victorMonoStyle(
+      palette.textSecondary,
+      size: 11.5,
+    );
+
     return Row(
       children: [
+        _SettingsButton(palette: palette),
+        const SizedBox(width: 10),
         Container(
           width: 6,
           height: 26,
@@ -364,7 +478,7 @@ class _TopSystemBar extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(width: 16),
+        const SizedBox(width: 12),
         Text(
           'EngiOS // ARCH-6.X',
           style: _victorMonoStyle(
@@ -375,30 +489,84 @@ class _TopSystemBar extends StatelessWidget {
         ),
         const Spacer(),
         Flexible(
-          child: Text(
-            'UPTIME: 00:00:10 // Host: Suman-Laptop',
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.right,
-            style: _victorMonoStyle(palette.textSecondary, size: 12),
-          ),
-        ),
-        const SizedBox(width: 14),
-        Container(
-          width: 9,
-          height: 9,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: dockerActive ? AppColors.emerald : AppColors.amber,
-            boxShadow: [
-              BoxShadow(
-                color: (dockerActive ? AppColors.emerald : AppColors.amber)
-                    .withValues(alpha: 0.55),
-                blurRadius: 12,
-              ),
-            ],
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 13,
+              runSpacing: 8,
+              children: [
+                Text(
+                  'UPTIME: ${systemService.appUptime}',
+                  style: statusStyle,
+                ),
+                const _TopBarDivider(),
+                Text(
+                  'HOST: $hostname',
+                  style: _victorMonoStyle(
+                    palette.textPrimary,
+                    size: 11.5,
+                  ),
+                ),
+                const _TopBarDivider(),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FaIcon(
+                      FontAwesomeIcons.docker,
+                      size: 19,
+                      color: palette.textPrimary,
+                    ),
+                    const SizedBox(width: 9),
+                    Text(
+                      'DOCKER:',
+                      style: statusStyle,
+                    ),
+                    const SizedBox(width: 10),
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: dockerColor,
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: dockerColor.withValues(alpha: 0.5),
+                            blurRadius: 9,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      systemService.dockerActive ? 'ONLINE' : 'OFFLINE',
+                      style: _victorMonoStyle(
+                        dockerColor,
+                        size: 11.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ],
+    );
+  }
+}
+
+class _TopBarDivider extends StatelessWidget {
+  const _TopBarDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 1,
+      height: 19,
+      color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.45),
     );
   }
 }
@@ -584,6 +752,7 @@ class _DomainSegmentedControl extends StatelessWidget {
           children: [
             _DomainSegment(
               label: 'CS',
+              shortcut: '1',
               icon: Icons.code_rounded,
               selected: selected == _WorkspaceDomain.cs,
               onTap: () => onSelect(_WorkspaceDomain.cs),
@@ -593,6 +762,7 @@ class _DomainSegmentedControl extends StatelessWidget {
             _SegmentDivider(color: palette.border),
             _DomainSegment(
               label: 'IoT',
+              shortcut: '2',
               icon: Icons.memory_rounded,
               selected: selected == _WorkspaceDomain.iot,
               onTap: () => onSelect(_WorkspaceDomain.iot),
@@ -602,6 +772,7 @@ class _DomainSegmentedControl extends StatelessWidget {
             _SegmentDivider(color: palette.border),
             _DomainSegment(
               label: 'MECH',
+              shortcut: '3',
               icon: Icons.view_in_ar_rounded,
               selected: selected == _WorkspaceDomain.mech,
               onTap: () => onSelect(_WorkspaceDomain.mech),
@@ -617,6 +788,7 @@ class _DomainSegmentedControl extends StatelessWidget {
 
 class _DomainSegment extends StatefulWidget {
   final String label;
+  final String shortcut;
   final IconData icon;
   final bool selected;
   final VoidCallback onTap;
@@ -625,6 +797,7 @@ class _DomainSegment extends StatefulWidget {
 
   const _DomainSegment({
     required this.label,
+    required this.shortcut,
     required this.icon,
     required this.selected,
     required this.onTap,
@@ -646,13 +819,40 @@ class _DomainSegmentState extends State<_DomainSegment> {
     final glowAccent = widget.palette.resolvedAccentGlow;
 
     return Expanded(
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          onTap: widget.onTap,
-          child: AnimatedContainer(
+      child: Tooltip(
+        message: 'PRESS ${widget.shortcut} TO SELECT',
+        waitDuration: const Duration(milliseconds: 350),
+        showDuration: const Duration(milliseconds: 1400),
+        preferBelow: true,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        textStyle: _victorMonoStyle(
+          widget.palette.textPrimary,
+          size: 11,
+          weight: FontWeight.w600,
+        ),
+        decoration: BoxDecoration(
+          color: widget.palette.elevated,
+          border: Border.all(
+            color: widget.palette.border.withValues(alpha: 0.9),
+          ),
+          borderRadius: BorderRadius.circular(6),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(
+                alpha: widget.palette.isLight ? 0.08 : 0.22,
+              ),
+              blurRadius: 10,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            onTap: widget.onTap,
+            child: AnimatedContainer(
             duration: const Duration(milliseconds: 190),
             curve: Curves.easeOut,
             height: double.infinity,
@@ -709,6 +909,7 @@ class _DomainSegmentState extends State<_DomainSegment> {
                 ),
               ],
             ),
+            ),
           ),
         ),
       ),
@@ -746,15 +947,7 @@ class _BottomControlBar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         _ThemePicker(palette: palette),
-        if (!compact) ...[
-          const Spacer(),
-          Text(
-            'NAV: 1–3  ·  SELECT: ENTER',
-            style: _victorMonoStyle(palette.textSecondary, size: 12),
-          ),
-          const Spacer(),
-        ] else
-          const Spacer(),
+        const Spacer(),
         _ExamSandboxButton(
           onPressed: onExamSandbox,
           palette: palette,
@@ -764,6 +957,7 @@ class _BottomControlBar extends StatelessWidget {
     );
   }
 }
+
 
 class _ThemePicker extends StatelessWidget {
   final EngiOSPalette palette;
@@ -822,14 +1016,7 @@ class _ThemePicker extends StatelessWidget {
                 weight: FontWeight.w700,
               ),
             ),
-            const SizedBox(width: 9),
-            Icon(Icons.auto_awesome, color: palette.accent, size: 15),
-            const SizedBox(width: 8),
-            Text(
-              'Segmented Toggle',
-              style: _victorMonoStyle(palette.textSecondary, size: 10),
-            ),
-            const SizedBox(width: 5),
+            const SizedBox(width: 7),
             Icon(
               Icons.expand_more_rounded,
               color: palette.textSecondary,
@@ -841,6 +1028,7 @@ class _ThemePicker extends StatelessWidget {
     );
   }
 }
+
 
 class _ExamSandboxButton extends StatefulWidget {
   final VoidCallback onPressed;
@@ -930,65 +1118,112 @@ class _BootBackgroundPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final opacity = isLight ? 0.20 : 0.34;
-    final glowPaint = Paint()
-      ..shader =
-          RadialGradient(
-            colors: [
-              glowAccent.withValues(alpha: isLight ? 0.11 : 0.18),
-              Colors.transparent,
-            ],
-          ).createShader(
-            Rect.fromCircle(
-              center: Offset(size.width * 0.5, size.height * 0.48),
-              radius: size.width * 0.62,
-            ),
-          );
-    canvas.drawRect(Offset.zero & size, glowPaint);
+    _paintCenterGlow(canvas, size);
+    _paintCornerCurves(canvas, size);
+  }
 
-    final arcGlowPaint = Paint()
+  void _paintCenterGlow(Canvas canvas, Size size) {
+    final glowPaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          glowAccent.withValues(alpha: isLight ? 0.11 : 0.18),
+          Colors.transparent,
+        ],
+      ).createShader(
+        Rect.fromCircle(
+          center: Offset(size.width * 0.5, size.height * 0.48),
+          radius: size.width * 0.62,
+        ),
+      );
+
+    canvas.drawRect(Offset.zero & size, glowPaint);
+  }
+
+  void _paintCornerCurves(Canvas canvas, Size size) {
+    final glowOpacity = isLight ? 0.10 : 0.20;
+    final lineOpacity = isLight ? 0.38 : 0.68;
+
+    // Matching curves mirrored across the centre of the screen.
+    // Their endpoints meet the screen edges cleanly instead of extending
+    // beyond the canvas and appearing unfinished.
+    final upperLeftCurve = Path()
+      ..moveTo(size.width * 0.34, 0)
+      ..cubicTo(
+        size.width * 0.20,
+        size.height * 0.07,
+        size.width * 0.07,
+        size.height * 0.20,
+        0,
+        size.height * 0.34,
+      );
+
+    final lowerRightCurve = Path()
+      ..moveTo(size.width * 0.66, size.height)
+      ..cubicTo(
+        size.width * 0.80,
+        size.height * 0.93,
+        size.width * 0.93,
+        size.height * 0.80,
+        size.width,
+        size.height * 0.66,
+      );
+
+    final upperLine = _curveLinePaint(
+      bounds: upperLeftCurve.getBounds(),
+      opacity: lineOpacity,
+      begin: Alignment.topRight,
+      end: Alignment.bottomLeft,
+    );
+
+    final lowerLine = _curveLinePaint(
+      bounds: lowerRightCurve.getBounds(),
+      opacity: lineOpacity,
+      begin: Alignment.bottomLeft,
+      end: Alignment.topRight,
+    );
+
+    final upperGlow = _curveGlowPaint(glowOpacity);
+    final lowerGlow = _curveGlowPaint(glowOpacity);
+
+    // Draw the soft glow first, followed by the fine gradient strokes.
+    canvas.drawPath(upperLeftCurve, upperGlow);
+    canvas.drawPath(lowerRightCurve, lowerGlow);
+    canvas.drawPath(upperLeftCurve, upperLine);
+    canvas.drawPath(lowerRightCurve, lowerLine);
+  }
+
+  Paint _curveGlowPaint(double opacity) {
+    return Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 7
+      ..strokeCap = StrokeCap.round
       ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9)
-      ..color = glowAccent.withValues(alpha: isLight ? 0.10 : 0.22);
+      ..color = glowAccent.withValues(alpha: opacity);
+  }
 
-    final arcPaint = Paint()
+  Paint _curveLinePaint({
+    required Rect bounds,
+    required double opacity,
+    required Alignment begin,
+    required Alignment end,
+  }) {
+    return Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.45
+      ..strokeCap = StrokeCap.round
       ..shader = LinearGradient(
+        begin: begin,
+        end: end,
         colors: [
-          accent.withValues(alpha: 0.0),
+          accent.withValues(alpha: 0),
+          accent.withValues(alpha: opacity * 0.18),
+          accent.withValues(alpha: opacity * 0.72),
           accent.withValues(alpha: opacity),
-          accent.withValues(alpha: isLight ? 0.48 : 0.78),
-          accent.withValues(alpha: 0.0),
+          accent.withValues(alpha: opacity * 0.22),
+          accent.withValues(alpha: 0),
         ],
-      ).createShader(Offset.zero & size);
-
-    final upper = Path()
-      ..moveTo(size.width * 0.02, size.height * 0.36)
-      ..cubicTo(
-        size.width * 0.10,
-        size.height * 0.08,
-        size.width * 0.29,
-        size.height * 0.02,
-        size.width * 0.49,
-        -size.height * 0.12,
-      );
-    final lower = Path()
-      ..moveTo(size.width * 0.52, size.height * 1.12)
-      ..cubicTo(
-        size.width * 0.76,
-        size.height * 0.94,
-        size.width * 0.91,
-        size.height * 0.83,
-        size.width * 1.03,
-        size.height * 0.60,
-      );
-    canvas.drawPath(upper, arcGlowPaint);
-    canvas.drawPath(lower, arcGlowPaint);
-    canvas.drawPath(upper, arcPaint);
-    canvas.drawPath(lower, arcPaint);
-
+        stops: const [0.0, 0.18, 0.42, 0.62, 0.84, 1.0],
+      ).createShader(bounds);
   }
 
   @override

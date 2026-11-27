@@ -131,8 +131,10 @@ class EngiOSPalette {
       elevated: Color(0xFF38251E),
       border: Color(0xFF53372B),
       muted: Color(0xFF684535),
-      accent: Color(0xFFF59E0B),
-      accentDim: Color(0xFFB45309),
+      // Muted bronze accent: darker and less saturated than the old amber.
+      accent: Color(0xFFA96F32),
+      accentDim: Color(0xFF805126),
+      accentGlow: Color(0xFF65401F),
       textPrimary: Color(0xFFFFEBDD),
       textSecondary: Color(0xFFC6A58F),
       textDisabled: Color(0xFF8F705D),

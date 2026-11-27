@@ -88,7 +88,22 @@ class SystemService extends ChangeNotifier {
 
   // ---- Constructor ---------------------------------------------------------
   SystemService() {
-    Future.microtask(() => initHostInfo());
+    _appStopwatch.start();
+
+    // Refresh the displayed uptime every second and recheck Docker
+    // periodically so the status indicator reflects the live daemon state.
+    _uptimeTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (timer.tick % 10 == 0) {
+        checkDockerStatus();
+      } else {
+        notifyListeners();
+      }
+    });
+
+    Future.microtask(() async {
+      await initHostInfo();
+      await checkDockerStatus();
+    });
   }
 
   // ---- Public observable state ---------------------------------------------
@@ -97,6 +112,18 @@ class SystemService extends ChangeNotifier {
 
   bool _dockerActive = false;
   bool get dockerActive => _dockerActive;
+
+  final Stopwatch _appStopwatch = Stopwatch();
+  Timer? _uptimeTimer;
+
+  /// Time elapsed since this EngiOS process started, formatted as HH:MM:SS.
+  String get appUptime {
+    final elapsed = _appStopwatch.elapsed;
+    final hours = elapsed.inHours.toString().padLeft(2, '0');
+    final minutes = (elapsed.inMinutes % 60).toString().padLeft(2, '0');
+    final seconds = (elapsed.inSeconds % 60).toString().padLeft(2, '0');
+    return '$hours:$minutes:$seconds';
+  }
 
   SystemStats _lastStats = SystemStats.empty();
   SystemStats get lastStats => _lastStats;
@@ -404,31 +431,35 @@ class SystemService extends ChangeNotifier {
   /// listeners regardless of outcome.
   Future<bool> checkDockerStatus() async {
     try {
-      _log('Checking docker daemon status via systemctl');
+      _log('Checking Docker daemon availability');
+
+      // `docker info` talks to the daemon, so this verifies that Docker is
+      // actually reachable rather than merely checking whether a service
+      // unit exists. It also works for rootless Docker and non-Linux dev hosts.
       final result = await Process.run(
-        'systemctl',
-        ['is-active', 'docker'],
+        'docker',
+        ['info', '--format', '{{.ServerVersion}}'],
+        runInShell: false,
       );
 
-      final status = result.stdout.toString().trim();
+      final serverVersion = result.stdout.toString().trim();
       final stderrStr = result.stderr.toString().trim();
 
-      if (stderrStr.isNotEmpty) {
-        _log('checkDockerStatus stderr: $stderrStr', isError: true);
+      if (stderrStr.isNotEmpty && result.exitCode != 0) {
+        _log('Docker check: $stderrStr');
       }
 
-      // systemctl is-active exits 0 with "active" when running; any other
-      // status ("inactive", "failed", "unknown") should read as false.
-      _dockerActive = result.exitCode == 0 && status == 'active';
-      _log('Docker status: $status (active=$_dockerActive)');
-      _lastError = null;
+      _dockerActive = result.exitCode == 0 && serverVersion.isNotEmpty;
+      _log(
+        'Docker status: ${_dockerActive ? 'ONLINE' : 'OFFLINE'}'
+        '${_dockerActive ? ' (server $serverVersion)' : ''}',
+      );
       return _dockerActive;
-    } catch (e, stack) {
-      final msg = 'Failed to check docker status: $e';
-      _log(msg, isError: true);
-      _log(stack.toString(), isError: true);
-      _lastError = msg;
+    } catch (e) {
+      // Missing Docker CLI, a stopped daemon, or an unreachable socket all
+      // correctly result in an OFFLINE state.
       _dockerActive = false;
+      _log('Docker is unavailable: $e');
       return false;
     } finally {
       notifyListeners();
@@ -688,6 +719,9 @@ class SystemService extends ChangeNotifier {
   // -------------------------------------------------------------------------
   @override
   void dispose() {
+    _uptimeTimer?.cancel();
+    _uptimeTimer = null;
+    _appStopwatch.stop();
     stopStatsPolling();
     _metricsController.close();
     super.dispose();
