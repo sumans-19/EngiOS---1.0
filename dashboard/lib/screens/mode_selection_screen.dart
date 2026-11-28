@@ -4,8 +4,10 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
 
 import '../services/system_service.dart';
+import '../services/terminal_session_service.dart';
 import '../theme/app_theme.dart';
 import 'cs_dashboard_screen.dart';
+import '../widgets/engios_terminal.dart';
 
 enum _WorkspaceDomain { cs, iot, mech }
 
@@ -44,10 +46,14 @@ class _ModeSelectionScreenState extends State<ModeSelectionScreen>
 
   _WorkspaceDomain? _selectedDomain;
   String? _spawningKey;
+  final ScrollController _pageScrollController = ScrollController();
+  late final EngiOSTerminalController _terminalController;
+  bool _floatingTerminalOpen = false;
 
   @override
   void initState() {
     super.initState();
+    _terminalController = EngiOSTerminalController();
     _entranceController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 650),
@@ -75,6 +81,8 @@ class _ModeSelectionScreenState extends State<ModeSelectionScreen>
   void dispose() {
     _entranceController.dispose();
     _bootController.dispose();
+    _pageScrollController.dispose();
+    _terminalController.dispose();
     super.dispose();
   }
 
@@ -89,6 +97,138 @@ class _ModeSelectionScreenState extends State<ModeSelectionScreen>
       case null:
         return null;
     }
+  }
+
+  Future<void> _scrollToTerminal() async {
+    if (!_pageScrollController.hasClients) return;
+    await _pageScrollController.animateTo(
+      _pageScrollController.position.maxScrollExtent,
+      duration: const Duration(milliseconds: 650),
+      curve: Curves.easeInOutCubic,
+    );
+  }
+
+  Future<void> _openFloatingTerminal() async {
+    if (_floatingTerminalOpen || !mounted) return;
+    setState(() => _floatingTerminalOpen = true);
+
+    var windowSize = const Size(900, 540);
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.58),
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, updateDialog) {
+            return Dialog(
+              backgroundColor: Colors.transparent,
+              insetPadding: const EdgeInsets.all(24),
+              child: Align(
+                child: SizedBox(
+                  width: windowSize.width,
+                  height: windowSize.height,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final palette = this.context
+                          .read<EngiOSThemeProvider>()
+                          .palette;
+                      return DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF080D16),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: palette.border),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.4),
+                              blurRadius: 32,
+                              offset: const Offset(0, 14),
+                            ),
+                          ],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: Column(
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Container(
+                                      height: 42,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                      ),
+                                      color: const Color(0xFF111A29),
+                                      alignment: Alignment.centerLeft,
+                                      child: const Text(
+                                        'ENGIOS // TERMINAL',
+                                        style: TextStyle(
+                                          color: Color(0xFFDCE6F5),
+                                          fontFamily: 'VictorMono',
+                                          fontSize: 11,
+                                          letterSpacing: 1,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Close terminal window',
+                                    onPressed: () =>
+                                        Navigator.of(dialogContext).pop(),
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      color: Color(0xFF91A4BE),
+                                      size: 18,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Expanded(
+                                child: EngiOSTerminalView(
+                                  controller: _terminalController,
+                                ),
+                              ),
+                              GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onPanUpdate: (details) {
+                                  updateDialog(() {
+                                    windowSize = Size(
+                                      (windowSize.width + details.delta.dx)
+                                          .clamp(560.0, 1400.0).toDouble(),
+                                      (windowSize.height + details.delta.dy)
+                                          .clamp(320.0, 900.0).toDouble(),
+                                    );
+                                  });
+                                },
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(
+                                      right: 8,
+                                      bottom: 5,
+                                    ),
+                                    child: Icon(
+                                      Icons.drag_handle_rounded,
+                                      color: palette.textDisabled,
+                                      size: 16,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    if (mounted) setState(() => _floatingTerminalOpen = false);
   }
 
   void _selectDomain(_WorkspaceDomain domain) {
@@ -301,29 +441,48 @@ class _ModeSelectionScreenState extends State<ModeSelectionScreen>
                             ? 20.0
                             : 42.0;
 
-                        return Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: horizontal,
-                            vertical: compact ? 16 : 28,
-                          ),
+                        return SingleChildScrollView(
+                          controller: _pageScrollController,
+                          physics: const ClampingScrollPhysics(),
                           child: Column(
                             children: [
-                              _TopSystemBar(
-                                systemService: systemService,
-                                palette: palette,
+                              SizedBox(
+                                height: constraints.maxHeight,
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: horizontal,
+                                    vertical: compact ? 16 : 28,
+                                  ),
+                                  child: Column(
+                                    children: [
+                                      _TopSystemBar(
+                                        systemService: systemService,
+                                        palette: palette,
+                                      ),
+                                      const Spacer(flex: 3),
+                                      _WelcomePanel(
+                                        selectedDomain: _selectedDomain,
+                                        onSelect: _selectDomain,
+                                        bootAnimation: _bootController,
+                                        palette: palette,
+                                        compact: compact,
+                                      ),
+                                      const Spacer(flex: 4),
+                                      _BottomControlBar(
+                                        palette: palette,
+                                        onExamSandbox: _enterExamSandbox,
+                                        onTerminalTap: _scrollToTerminal,
+                                        onTerminalDoubleTap:
+                                            _openFloatingTerminal,
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
-                              const Spacer(flex: 3),
-                              _WelcomePanel(
-                                selectedDomain: _selectedDomain,
-                                onSelect: _selectDomain,
-                                bootAnimation: _bootController,
+                              TerminalSection(
+                                controller: _terminalController,
                                 palette: palette,
-                                compact: compact,
-                              ),
-                              const Spacer(flex: 4),
-                              _BottomControlBar(
-                                palette: palette,
-                                onExamSandbox: _enterExamSandbox,
+                                showTerminal: !_floatingTerminalOpen,
                               ),
                             ],
                           ),
@@ -936,8 +1095,15 @@ class _SegmentDivider extends StatelessWidget {
 class _BottomControlBar extends StatelessWidget {
   final EngiOSPalette palette;
   final VoidCallback onExamSandbox;
+  final VoidCallback onTerminalTap;
+  final VoidCallback onTerminalDoubleTap;
 
-  const _BottomControlBar({required this.palette, required this.onExamSandbox});
+  const _BottomControlBar({
+    required this.palette,
+    required this.onExamSandbox,
+    required this.onTerminalTap,
+    required this.onTerminalDoubleTap,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -947,7 +1113,15 @@ class _BottomControlBar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         _ThemePicker(palette: palette),
-        const Spacer(),
+        Expanded(
+          child: Center(
+            child: TerminalLauncher(
+              palette: palette,
+              onTap: onTerminalTap,
+              onDoubleTap: onTerminalDoubleTap,
+            ),
+          ),
+        ),
         _ExamSandboxButton(
           onPressed: onExamSandbox,
           palette: palette,
