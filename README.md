@@ -2,26 +2,24 @@
 
 ### An Engineering-Focused Linux Operating System
 
-EngiOS is an engineering-focused Linux operating system project designed to provide engineers with a unified environment for development, engineering tools, system monitoring, and productivity.
+EngiOS is a Linux-based operating system project for engineers. It brings development tools, system monitoring and a built-in terminal together in one desktop, set up around the engineering domain you choose.
 
-The project aims to make engineering workflows easier by bringing commonly used tools, system information, and workspace controls together in one desktop interface.
+The project is under active development. The Computer Science desktop runs today. Some features are still placeholders, and [Development Status](#10-development-status) lists which ones.
 
 ---
 
 ## 1. Project Overview
 
-EngiOS combines a Linux-based environment with a custom desktop interface built using Flutter.
-
-Instead of requiring users to navigate multiple applications and system utilities separately, EngiOS aims to provide a central workspace where users can access engineering tools, monitor system activity, and manage their working environment.
+Setting up an engineering machine usually means finding, installing and configuring each tool separately. EngiOS aims to do this by domain: you pick your field, and the system gives you a workspace prepared for it.
 
 ### Main Objectives
 
-- Provide a clean and user-friendly engineering desktop environment.
-- Organise engineering tools and applications in one place.
-- Provide system monitoring and resource information.
-- Support different engineering domains and their requirements.
-- Provide an integrated terminal for command-line operations.
-- Support customisable themes and a consistent user interface.
+- Provide a clean, easy-to-use desktop for engineers.
+- Keep engineering tools and applications in one place.
+- Show live system information, such as CPU, memory and disk usage.
+- Support several engineering domains, each with its own workspace.
+- Include a real terminal inside the desktop.
+- Offer an assistant that works offline (Engin-LLM).
 
 ---
 
@@ -29,306 +27,215 @@ Instead of requiring users to navigate multiple applications and system utilitie
 
 | Technology | Purpose |
 |---|---|
-| Linux / Ubuntu | Operating system environment |
-| Flutter | Desktop user interface |
-| Dart | Application development |
-| Python | Backend scripting and automation |
-| Bash | Shell commands and system operations |
-| GTK / D-Bus | Linux desktop and system integration |
-| Docker | Container-based environments |
-| xterm | Terminal emulator interface |
-| flutter_pty2 | Pseudo-terminal (PTY) integration |
+| Linux | Target operating system |
+| Flutter and Dart | Desktop interface |
+| Python | Domain setup script (`spawn_role.py`) |
+| Bash / PowerShell | Shell used by the built-in terminal (Linux / Windows) |
+| Docker | Containers |
+| `provider` | State management |
+| `xterm` | Terminal display |
+| `flutter_pty2` | Connects the terminal to a real shell |
+| Victor Mono | Interface font, bundled with the app |
 
 ---
 
-## 3. Application Structure
-
-The Flutter application is organised into different directories to keep the code readable and maintainable.
-
-The main application code is located inside the `dashboard` directory.
+## 3. Project Structure
 
 ```text
 EngiOS---1.0/
-│
-└── dashboard/
-    │
-    ├── lib/
-    │   ├── main.dart
-    │   │
-    │   ├── models/
-    │   │
-    │   ├── screens/
-    │   │   ├── mode_selection_screen.dart
-    │   │   └── cs_dashboard_screen.dart
-    │   │
-    │   ├── services/
-    │   │   ├── system_service.dart
-    │   │   └── terminal_session_service.dart
-    │   │
-    │   ├── theme/
-    │   │   └── app_theme.dart
-    │   │
-    │   └── widgets/
-    │       ├── engios_terminal.dart
-    │       └── telemetry/
-    │
-    ├── linux/
-    ├── windows/
-    ├── pubspec.yaml
-    └── pubspec.lock
+├── dashboard/                  Flutter desktop application
+│   ├── assets/fonts/           Victor Mono font
+│   ├── lib/
+│   │   ├── main.dart           App entry point and routes
+│   │   ├── desktop/            Parts of the CS desktop
+│   │   │   ├── apps.dart                 App list and icons
+│   │   │   ├── desktop_theme.dart        Colours for each theme
+│   │   │   ├── dock.dart                 App dock
+│   │   │   ├── engios_icons.dart         Custom icons
+│   │   │   ├── hero.dart                 Greeting, search bar and Get started cards
+│   │   │   ├── launcher.dart             Search launcher
+│   │   │   ├── notification_center.dart  Notification list
+│   │   │   ├── system_monitor.dart       System Monitor window
+│   │   │   ├── system_panel.dart         System panel
+│   │   │   ├── toasts.dart               Pop-up notifications
+│   │   │   ├── top_bar.dart              Top bar
+│   │   │   ├── wallpaper.dart            Aurora and Stardust wallpapers
+│   │   │   └── windows.dart              App windows
+│   │   ├── models/             System data models
+│   │   ├── screens/
+│   │   │   ├── mode_selection_screen.dart   Welcome screen
+│   │   │   └── cs_dashboard_screen.dart     Computer Science desktop
+│   │   ├── services/
+│   │   │   ├── system_service.dart             System readings, Docker status, app launching
+│   │   │   └── terminal_session_service.dart   Shell session
+│   │   ├── theme/              App themes
+│   │   └── widgets/            Terminal and telemetry widgets
+│   ├── linux/                  Linux build files
+│   ├── windows/                Windows build files
+│   ├── test/
+│   └── pubspec.yaml
+├── iso-profile/                Package list for the future EngiOS image
+└── scripts/roles/
+    └── spawn_role.py           Domain setup script
 ```
 
-*Note: This is a simplified representation of the important application files and directories.*
+---
+
+## 4. Welcome Screen
+
+The welcome screen is where you choose an engineering domain and start it.
+
+| Domain | Focus | Workspace |
+|---|---|---|
+| **CS** | Computer Science | Available |
+| **IoT** | Electronics / IoT | Coming soon |
+| **MECH** | Mechanical / CAD | Coming soon |
+
+To start a domain, click it (or press **1**, **2** or **3**), then click **Enter to boot** or press **Enter**. Click the selected domain again to go back to the welcome view.
+
+The screen also has uptime, host and Docker status at the top, and the theme picker, **Terminal** and **Exam Sandbox** along the bottom.
+
+### Themes
+
+EngiOS has four themes. Your choice applies to both the welcome screen and the CS desktop.
+
+- **Azure Noir** (default): blue and indigo, dark
+- **Verdant**: green, dark
+- **Solstice**: gold and bronze, dark
+- **Phantom Graphite**: graphite, light
 
 ---
 
-## 4. User Interface and Design
+## 5. Computer Science Desktop
 
-The EngiOS interface is designed with a modern desktop appearance, using a consistent visual style across its screens.
+Booting the CS domain opens a full desktop rather than a single dashboard page.
 
-### 4.1 Welcome and Domain Selection
+- **Top bar:** live CPU and memory, Docker and Engin-LLM status, clock, notifications and exam lock. Click the domain name to go back to the welcome screen.
+- **Get started cards:** open a project, open the terminal, start Docker or ask Engin-LLM.
+- **Dock:** VS Code, Terminal, Containers, Git, Engin-LLM, Browser and All apps.
+- **Search launcher:** press **Space** on the desktop to find and open an app.
+- **Windows:** Terminal, Containers, Git, Engin-LLM and System Monitor open inside EngiOS. Drag them by the title bar.
+- **System panel:** click the CPU and memory readout to see usage, switch Docker on or off, check Node, Python and GCC versions, and change the theme or wallpaper.
+- **System Monitor:** CPU, memory and disk usage, with a live process list you can sort.
+- **Notifications:** pop-ups appear at the top right, and the bell keeps the full list.
 
-The initial screen provides the entry point to the application.
+Memory and disk bars turn amber at 80% and red at 90%.
 
-It includes:
-
-- Welcome interface.
-- Engineering domain selection.
-- Theme selection controls.
-- Additional interface controls.
-
-The interface is designed to provide a clear starting point before entering the engineering workspace.
-
-### 4.2 Engineering Domain Interfaces
-
-The interface is designed to support different engineering domains.
-
-For example:
-
-- Computer Science-oriented interfaces.
-- Mechanical Engineering-oriented interfaces.
-
-The visual elements can reflect the selected engineering domain while maintaining the overall EngiOS design language.
-
-### 4.3 Theme Customisation
-
-A theme system is included to support different visual appearances.
-
-The default theme is **Midnight Cyan**.
-
-The theme system is organised through the application theme implementation, allowing colours and related styling to be managed centrally rather than repeated throughout the application.
+VS Code, Browser (Firefox) and Postman are separate programs, so they need to be installed on your system.
 
 ---
 
-## 5. Engineering Dashboard
+## 6. Built-in Terminal
 
-The Computer Science dashboard provides a central workspace for accessing tools and monitoring system activity.
+The terminal runs a real shell: **Bash** on Linux and **PowerShell** on Windows.
 
-Its main interface includes:
-
-### Dashboard Overview
-Displays the main workspace and system-related information.
-
-### Tools and IDEs
-Provides access to development applications and engineering tools.
-
-### Docker / Containers
-Provides a dedicated area for container-related functionality.
-
-### Terminal Collaboration
-Provides a dedicated interface area for terminal-related functionality.
-
-### Engin-LLM Assistant
-Provides an interface area for the integrated EngiOS assistant.
-
-### System Monitoring
-The dashboard includes telemetry-related components for displaying system information and resource activity.
-
-### Quick Launcher
-Provides shortcuts for launching applications such as development tools and the system terminal.
-
----
-
-## 6. Integrated Terminal
-
-One of the important additions to EngiOS is the integrated terminal.
-
-The terminal is designed to provide access to a real Linux Bash shell directly through the EngiOS interface.
-
-It is not simply a text field that imitates terminal output.
-
-### 6.1 Terminal Interface
-
-A small **TERMINAL** control is placed at the bottom-centre of the welcome screen.
-
-It provides two ways to access the terminal:
-
-**Single-click — Inline Terminal**
-
-- Scrolls smoothly to the dedicated terminal section.
-- Displays the terminal within the application.
-- Allows the user to scroll back to the welcome screen.
-
-**Double-click — Floating Terminal**
-
-- Opens a separate floating terminal window.
-- Provides a resizable terminal interface.
-- Allows terminal access without permanently occupying the main dashboard area.
-
-### 6.2 Terminal Technologies
-
-Two packages are used:
-
-| Package | Purpose |
+| Where | How to open it |
 |---|---|
-| `xterm: ^4.0.0` | Displays and renders terminal output |
-| `flutter_pty2: ^3.0.0` | Creates and manages a real pseudo-terminal session |
+| Welcome screen, on the page | Click **Terminal** |
+| Welcome screen, in its own window | Double-click **Terminal**, or use the pop-out button on the terminal |
+| CS desktop | Click **Terminal** in the dock, or the **Open Terminal** card |
 
-The PTY backend connects the Flutter terminal interface to the Linux Bash shell.
-
-### 6.3 Shared Terminal Session
-
-The inline and floating terminal interfaces are intended to use the same underlying Bash session.
-
-This means that both views should share:
-
-- Current working directory.
-- Shell variables and environment.
-- Command execution state.
-- Terminal output.
-
-For example, if a user changes directories in the inline terminal, the floating terminal should reflect that same working directory.
-
-This avoids creating separate shell processes for the two terminal presentations.
-
-### 6.4 Example Commands
-
-The terminal supports normal Bash commands, such as:
-
-```bash
-pwd
-whoami
-ls
-cd Documents
-mkdir test_folder
-```
-
-The terminal implementation should be tested in the Ubuntu Linux environment to verify shell execution, resizing, and shared-session behaviour.
+On the welcome screen, both views share one session, so the folder, variables and output carry over between them. The CS desktop starts its own session, which ends when you close the window.
 
 ---
 
 ## 7. System Integration
 
-EngiOS includes a system service layer responsible for communicating with the underlying operating environment.
+System readings come from the computer EngiOS is running on.
 
-The system service is used for application launching and system-related operations.
+| Feature | Linux | Windows |
+|---|---|---|
+| CPU, memory and disk | `/proc` and `df` | PowerShell |
+| Process list | `ps` | `tasklist` (no CPU % per process) |
+| Docker status | `docker info` | `docker info` |
+| Docker on/off switch | `systemctl` | Not supported |
 
-This separates system operations from the visual interface and helps keep the Flutter screens organised.
+If the CPU, memory and disk readings are unavailable, the app shows sample numbers instead.
+
+When you boot a domain, the app runs `scripts/roles/spawn_role.py`. For now the script only prints the steps it would take and doesn't change any system settings.
 
 ---
 
 ## 8. Running EngiOS
 
-EngiOS is intended to run in a Linux environment.
-
-For development and testing, Ubuntu can be used inside Oracle VirtualBox.
+EngiOS is built for Linux. It can also be run on Windows for development.
 
 ### Requirements
 
-- Ubuntu Linux
-- Flutter SDK
-- Dart SDK
-- Linux desktop development dependencies
-- A C compiler such as GCC or Clang for the PTY dependency
+- Flutter SDK that includes Dart 3.12.2 or newer
+- Python 3, available as `python3` on Linux or `python` on Windows
+- **Linux:** the Flutter desktop build tools. On Ubuntu:
 
-### Step 1: Open the Project
+  ```bash
+  sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev
+  ```
 
-Open a terminal inside Ubuntu and navigate to the project directory.
+- **Windows:** Visual Studio with the "Desktop development with C++" workload
+- Docker (optional)
+
+### Steps
+
+Run these from the project folder:
 
 ```bash
-cd /path/to/EngiOS---1.0/dashboard
-```
-
-### Step 2: Install Dependencies
-
-```bash
+cd dashboard
 flutter pub get
+flutter run -d linux
 ```
 
-### Step 3: Analyse the Project
+On Windows, use `flutter run -d windows` for the last command.
+
+Start the app from the `dashboard` folder so that it can find `spawn_role.py`. Without the script, a domain won't boot.
+
+To check the code for problems:
 
 ```bash
 flutter analyze
 ```
 
-### Step 4: Run EngiOS
-
-```bash
-flutter run -d linux
-```
-
-The application should launch in the Ubuntu desktop environment.
-
 ---
 
-## 9. Testing the Integrated Terminal
+## 9. Quick Check
 
-After launching EngiOS, perform the following checks.
+After starting the app:
 
-1. Locate the TERMINAL control at the bottom-centre of the welcome screen.
-2. Single-click it and check whether the inline terminal appears.
-3. Execute basic Bash commands.
-4. Double-click the TERMINAL control and check whether the floating terminal opens.
-5. Change the working directory in one view.
-6. Check whether the other view reflects the same working directory.
-7. Resize the floating terminal and verify that its contents remain usable.
-
-These tests help verify that the terminal is connected to a real Bash process and that both presentations share the same session.
+1. Click **Terminal** on the welcome screen and run a command, such as `pwd`.
+2. Change folder, then pop the terminal out. It should still be in the same folder.
+3. Change the theme.
+4. Select **CS** and press **Enter**. The CS desktop should open in the same theme.
+5. Open **Terminal** from the dock and run a command.
+6. Press **Space** on the desktop, type `monitor` and press **Enter**. System Monitor should open with live numbers.
 
 ---
 
 ## 10. Development Status
 
-The following table summarises the work covered in the current development stage.
-
 | Component | Status |
 |---|---|
-| Flutter desktop application structure | Implemented |
-| Welcome and domain selection interface | Implemented |
-| Theme system and Midnight Cyan default | Implemented |
-| Computer Science dashboard interface | Implemented |
-| Dashboard tool launcher | Implemented |
-| System telemetry interface | Implemented |
-| Integrated terminal UI | Implemented |
-| Bash PTY integration | Implemented in code |
-| Inline terminal presentation | Implemented in code |
-| Floating terminal presentation | Implemented in code |
-| Shared terminal session | Intended implementation; runtime verification pending |
-| Ubuntu VirtualBox testing | Pending |
-
-*Static analysis has been run successfully with no errors in the latest reported output. Seven informational lint warnings remain. Runtime behaviour still needs to be verified in Ubuntu.*
-
----
-
-## 11. Future Improvements
-
-Possible future improvements include:
-
-- Expanding support for additional engineering domains.
-- Adding more engineering applications and launch configurations.
-- Improving system monitoring and resource visualisation.
-- Expanding Docker and container management.
-- Enhancing terminal features and session management.
-- Improving automation and system configuration.
-- Further developing the Engin-LLM Assistant.
-- Improving application performance and overall user experience.
+| Welcome screen and domain selection | Working |
+| Four themes | Working |
+| Computer Science desktop | Working |
+| Live system readings and System Monitor | Working |
+| Built-in terminal on Linux | Working |
+| Built-in terminal on Windows | Needs testing |
+| Docker status and on/off switch | Working in code; the switch is Linux only and needs permission to manage services |
+| Opening VS Code, Browser and Postman | Uses Linux commands; may not work on Windows |
+| Container list | Placeholder |
+| Git window | Placeholder |
+| Engin-LLM assistant | Placeholder: the chat, status and greeting are fixed text, with no model connected |
+| Domain setup script | Placeholder: prints its steps only |
+| Exam Sandbox | Placeholder: does not lock or restrict the system yet |
+| System Settings | Placeholder |
+| IoT and MECH workspaces | Not started |
+| EngiOS ISO image | Early: package list only |
 
 ---
 
-## 12. Conclusion
+## 11. Next Steps
 
-EngiOS aims to provide a unified engineering-focused Linux desktop environment.
-
-By combining a custom Flutter interface, system integration, engineering tool access, monitoring features, and an integrated Bash terminal, the project seeks to simplify everyday engineering workflows.
-
-The application is being developed incrementally, with an emphasis on usability, modularity, readability, scalability, and extensibility.
+- Connect Engin-LLM to a local model through Ollama.
+- Make `spawn_role.py` set up each domain for real.
+- Build the IoT and MECH workspaces.
+- Show real containers and Git information in their windows.
+- Make Exam Sandbox restrict the system.
+- Build a bootable EngiOS image.
