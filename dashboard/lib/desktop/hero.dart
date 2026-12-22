@@ -152,7 +152,7 @@ class DesktopHero extends StatelessWidget {
                 busy: busy.contains('term'),
               ),
               title: 'Open Terminal',
-              subtitle: 'A full bash shell, ready to use.',
+              subtitle: 'A full command line, ready to use.',
               onTap: onOpenTerminal,
             ),
             const SizedBox(width: 16),

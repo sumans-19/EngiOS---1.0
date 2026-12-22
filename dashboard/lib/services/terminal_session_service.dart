@@ -1,6 +1,6 @@
-
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -27,8 +27,7 @@ class EngiOSTerminalController extends ChangeNotifier {
 
   String get shellName => Platform.isWindows ? 'PowerShell' : 'Bash';
 
-  List<String> get shellArguments =>
-      Platform.isWindows ? ['-NoLogo'] : ['-l'];
+  List<String> get shellArguments => Platform.isWindows ? ['-NoLogo'] : ['-l'];
 
   bool get isReady => _session != null;
   bool get isStarting => _isStarting;
@@ -49,11 +48,13 @@ class EngiOSTerminalController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final session = await Pty.spawn(
-        PtySpawnOptions(
-          executable: shellExecutable,
-          arguments: shellArguments,
-          size: const PtySize(columns: 100, rows: 28),
+      final session = await _withoutRedirectedOutput(
+        () => Pty.spawn(
+          PtySpawnOptions(
+            executable: shellExecutable,
+            arguments: shellArguments,
+            size: const PtySize(columns: 100, rows: 28),
+          ),
         ),
       );
 
@@ -63,6 +64,9 @@ class EngiOSTerminalController extends ChangeNotifier {
       }
 
       _session = session;
+      // The view was laid out while the shell was still starting, so tell the
+      // shell its real size now. Otherwise long lines wrap in the wrong place.
+      _resize(terminal.viewWidth, terminal.viewHeight);
       _outputSubscription = utf8.decoder
           .bind(session.output)
           .listen(
@@ -128,5 +132,41 @@ class EngiOSTerminalController extends ChangeNotifier {
     _isClosed = true;
     unawaited(_stopSession());
     super.dispose();
+  }
+}
+
+/// Runs [spawn] while this app's own output handles are hidden from the new
+/// process (Windows only).
+///
+/// `flutter run` redirects the app's output so it can print it. Windows hands
+/// those redirected handles on to PowerShell, which then writes its prompt to
+/// the `flutter run` console and leaves the EngiOS terminal empty. Clearing
+/// them for the moment of the launch makes PowerShell use the terminal it was
+/// given. They are put back straight after.
+Future<T> _withoutRedirectedOutput<T>(Future<T> Function() spawn) async {
+  if (!Platform.isWindows) return spawn();
+
+  final kernel32 = DynamicLibrary.open('kernel32.dll');
+  final getStdHandle = kernel32
+      .lookupFunction<IntPtr Function(Uint32), int Function(int)>(
+        'GetStdHandle',
+      );
+  final setStdHandle = kernel32
+      .lookupFunction<Int32 Function(Uint32, IntPtr), int Function(int, int)>(
+        'SetStdHandle',
+      );
+
+  // STD_INPUT_HANDLE (-10), STD_OUTPUT_HANDLE (-11), STD_ERROR_HANDLE (-12).
+  const ids = [0xFFFFFFF6, 0xFFFFFFF5, 0xFFFFFFF4];
+  final saved = [for (final id in ids) getStdHandle(id)];
+  try {
+    for (final id in ids) {
+      setStdHandle(id, 0);
+    }
+    return await spawn();
+  } finally {
+    for (var i = 0; i < ids.length; i++) {
+      setStdHandle(ids[i], saved[i]);
+    }
   }
 }

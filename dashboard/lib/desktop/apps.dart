@@ -56,9 +56,8 @@ final List<DesktopApp> csApps = [
   DesktopApp(
     id: 'term',
     name: 'Terminal',
-    description: 'Bash shell',
-    action: AppAction.launch,
-    command: 'gnome-terminal',
+    description: 'Command line inside EngiOS',
+    action: AppAction.window,
     gradient: const [Color(0xFF39404D), Color(0xFF14171D)],
     icon: (s) => _material(Icons.terminal_rounded, s),
   ),

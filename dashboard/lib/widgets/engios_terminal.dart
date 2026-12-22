@@ -1,263 +1,257 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 import 'package:xterm/ui.dart';
 
+import '../desktop/apps.dart';
+import '../desktop/desktop_theme.dart';
+import '../desktop/top_bar.dart' show Glass;
 import '../services/terminal_session_service.dart';
-import '../theme/app_theme.dart';
 
-/// Terminal presentation shared by the inline panel and floating window.
-class EngiOSTerminalView extends StatelessWidget {
+/// -----------------------------------------------------------------------
+/// EngiOSTerminalPanel
+/// -----------------------------------------------------------------------
+/// The terminal in the same window style as the CS dashboard: a glass box
+/// with a title bar (icon, name, shell, connection status) and one button
+/// on the right. Used both on the welcome page and in the pop-out window.
+/// -----------------------------------------------------------------------
+class EngiOSTerminalPanel extends StatelessWidget {
   final EngiOSTerminalController controller;
+  final DesktopColors colors;
 
-  const EngiOSTerminalView({
+  /// The button at the right end of the title bar (pop out or close).
+  final IconData actionIcon;
+  final String actionTooltip;
+  final VoidCallback onAction;
+
+  /// False while the terminal is shown somewhere else, because one shell
+  /// can only be sized to one view at a time.
+  final bool showTerminal;
+
+  const EngiOSTerminalPanel({
     super.key,
     required this.controller,
+    required this.colors,
+    required this.actionIcon,
+    required this.actionTooltip,
+    required this.onAction,
+    this.showTerminal = true,
   });
 
   @override
   Widget build(BuildContext context) {
-    final palette = context.watch<EngiOSThemeProvider>().palette;
-
-    return Container(
-      color: const Color(0xFF080D16),
-      child: TerminalView(
-  controller.terminal,
-  autofocus: true,
-  hardwareKeyboardOnly: true,
-  backgroundOpacity: 1,
-  textStyle: const TerminalStyle(
-    fontFamily: 'VictorMono',
-    fontSize: 13,
-  ),
-        theme: TerminalTheme(
-          cursor: palette.accent,
-          selection: palette.accent.withValues(alpha: 0.35),
-          foreground: const Color(0xFFDCE6F5),
-          background: const Color(0xFF080D16),
-          black: const Color(0xFF101722),
-          red: const Color(0xFFFF6B6B),
-          green: const Color(0xFF65D68A),
-          yellow: const Color(0xFFF3C969),
-          blue: const Color(0xFF6B9EFF),
-          magenta: const Color(0xFFC792EA),
-          cyan: const Color(0xFF63C7D8),
-          white: const Color(0xFFDCE6F5),
-          brightBlack: const Color(0xFF65748B),
-          brightRed: const Color(0xFFFF8585),
-          brightGreen: const Color(0xFF7BE6A0),
-          brightYellow: const Color(0xFFFFD982),
-          brightBlue: const Color(0xFF8AB2FF),
-          brightMagenta: const Color(0xFFD8A9F5),
-          brightCyan: const Color(0xFF83DCEB),
-          brightWhite: Colors.white,
-          searchHitBackground: const Color(0xFF665522),
-          searchHitBackgroundCurrent: const Color(0xFF8A6A20),
-          searchHitForeground: Colors.white,
+    final c = colors;
+    return Glass(
+      colors: c,
+      radius: 14,
+      blur: 26,
+      // Nearly solid, so the wallpaper never makes the text hard to read.
+      child: ColoredBox(
+        color: c.isLight
+            ? const Color(0xB8FFFFFF)
+            : c.mBase.withValues(alpha: 0.82),
+        child: Column(
+          children: [
+            _titleBar(),
+            Expanded(
+              child: showTerminal
+                  ? EngiOSTerminalView(controller: controller, colors: c)
+                  : Center(
+                      child: Text(
+                        'The terminal is open in its own window.',
+                        style: vm(c.muted, size: 12.5),
+                      ),
+                    ),
+            ),
+          ],
         ),
+      ),
+    );
+  }
+
+  Widget _titleBar() {
+    final c = colors;
+    return Container(
+      height: 40,
+      padding: const EdgeInsets.fromLTRB(12, 0, 8, 0),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: c.line)),
+      ),
+      child: Row(
+        children: [
+          AppTile(app: appById('term'), size: 20),
+          const SizedBox(width: 10),
+          Text(
+            'Terminal',
+            style: vm(c.text, size: 12.5, weight: FontWeight.w600),
+          ),
+          const SizedBox(width: 8),
+          Text(controller.shellName, style: vm(c.muted, size: 11)),
+          const Spacer(),
+          _ConnectionStatus(controller: controller, colors: c),
+          const SizedBox(width: 14),
+          _TitleBarButton(
+            colors: c,
+            icon: actionIcon,
+            tooltip: actionTooltip,
+            onTap: onAction,
+          ),
+        ],
       ),
     );
   }
 }
 
-/// Compact, understated terminal launcher used in the welcome screen footer.
-class TerminalLauncher extends StatefulWidget {
-  final EngiOSPalette palette;
-  final VoidCallback onTap;
-  final VoidCallback onDoubleTap;
+/// The terminal itself, in the colours of the current theme.
+class EngiOSTerminalView extends StatelessWidget {
+  final EngiOSTerminalController controller;
+  final DesktopColors colors;
 
-  const TerminalLauncher({
+  /// Optional: lets the owner give the terminal the keyboard.
+  final FocusNode? focusNode;
+
+  const EngiOSTerminalView({
     super.key,
-    required this.palette,
-    required this.onTap,
-    required this.onDoubleTap,
+    required this.controller,
+    required this.colors,
+    this.focusNode,
   });
 
   @override
-  State<TerminalLauncher> createState() => _TerminalLauncherState();
+  Widget build(BuildContext context) {
+    return TerminalView(
+      controller.terminal,
+      focusNode: focusNode,
+      autofocus: true,
+      hardwareKeyboardOnly: true,
+      // The panel behind it provides the background.
+      backgroundOpacity: 0,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      textStyle: const TerminalStyle(fontFamily: 'VictorMono', fontSize: 13),
+      theme: _terminalTheme(colors),
+    );
+  }
 }
 
-class _TerminalLauncherState extends State<TerminalLauncher> {
+/// Command colours: bright on the dark themes, darker on the light theme so
+/// they stay readable on white.
+TerminalTheme _terminalTheme(DesktopColors c) {
+  final light = c.isLight;
+  Color pick(int onDark, int onLight) => Color(light ? onLight : onDark);
+
+  return TerminalTheme(
+    cursor: c.accent,
+    selection: c.accent.withValues(alpha: light ? 0.2 : 0.35),
+    foreground: c.text,
+    background: light ? const Color(0xFFFFFFFF) : c.mBase,
+    black: pick(0xFF101722, 0xFF141821),
+    red: pick(0xFFFF6B6B, 0xFFC0262D),
+    green: pick(0xFF65D68A, 0xFF0F7A52),
+    yellow: pick(0xFFF3C969, 0xFF8A5A00),
+    blue: pick(0xFF6B9EFF, 0xFF1D55C4),
+    magenta: pick(0xFFC792EA, 0xFF7A35B8),
+    cyan: pick(0xFF63C7D8, 0xFF0E7490),
+    white: pick(0xFFDCE6F5, 0xFF4F5764),
+    brightBlack: pick(0xFF7C8BA3, 0xFF667085),
+    brightRed: pick(0xFFFF8585, 0xFFB42318),
+    brightGreen: pick(0xFF7BE6A0, 0xFF0B6B47),
+    brightYellow: pick(0xFFFFD982, 0xFF8A5A00),
+    brightBlue: pick(0xFF8AB2FF, 0xFF1849A9),
+    brightMagenta: pick(0xFFD8A9F5, 0xFF6927A3),
+    brightCyan: pick(0xFF83DCEB, 0xFF0B5F77),
+    brightWhite: pick(0xFFFFFFFF, 0xFF141821),
+    searchHitBackground: pick(0xFF665522, 0xFFFFE8A3),
+    searchHitBackgroundCurrent: pick(0xFF8A6A20, 0xFFFFD25E),
+    searchHitForeground: pick(0xFFFFFFFF, 0xFF141821),
+  );
+}
+
+/// A dot and a word: is the shell running? Hover it to read any error.
+class _ConnectionStatus extends StatelessWidget {
+  final EngiOSTerminalController controller;
+  final DesktopColors colors;
+
+  const _ConnectionStatus({required this.controller, required this.colors});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colors;
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final error = controller.error;
+        final (label, dot) = controller.isStarting
+            ? ('Starting', c.warn)
+            : error != null
+            ? ('Attention', c.warn)
+            : controller.isReady
+            ? ('Connected', c.ok)
+            : ('Offline', c.muted);
+
+        final status = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 7),
+            Text(label, style: vm(c.muted, size: 11)),
+          ],
+        );
+        return error == null ? status : Tooltip(message: error, child: status);
+      },
+    );
+  }
+}
+
+/// Small square button, like the close button on the CS dashboard's windows.
+class _TitleBarButton extends StatefulWidget {
+  final DesktopColors colors;
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  const _TitleBarButton({
+    required this.colors,
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  @override
+  State<_TitleBarButton> createState() => _TitleBarButtonState();
+}
+
+class _TitleBarButtonState extends State<_TitleBarButton> {
   bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
-    final palette = widget.palette;
-
+    final c = widget.colors;
     return Tooltip(
-      message: 'Click to scroll to terminal • Double-click to pop out',
-      waitDuration: const Duration(milliseconds: 500),
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 600),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          onDoubleTap: widget.onDoubleTap,
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 160),
-            opacity: _hovered ? 1 : 0.76,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.terminal_rounded,
-                    size: 14,
-                    color: _hovered ? palette.accent : palette.textSecondary,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    'TERMINAL',
-                    style: TextStyle(
-                      fontFamily: 'VictorMono',
-                      fontSize: 10,
-                      letterSpacing: 1.1,
-                      fontWeight: FontWeight.w600,
-                      color: _hovered ? palette.textPrimary : palette.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
+          child: Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: _hovered ? c.accentSoft : c.panel2,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Icon(
+              widget.icon,
+              size: 14,
+              color: _hovered ? c.text : c.muted,
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Dedicated terminal destination below the welcome screen's first viewport.
-class TerminalSection extends StatelessWidget {
-  final EngiOSTerminalController controller;
-  final EngiOSPalette palette;
-  final bool showTerminal;
-
-  const TerminalSection({
-    super.key,
-    required this.controller,
-    required this.palette,
-    required this.showTerminal,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 470,
-      margin: const EdgeInsets.fromLTRB(24, 8, 24, 28),
-      decoration: BoxDecoration(
-        color: const Color(0xFF080D16),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: palette.border),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.22),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          _TerminalTitleBar(palette: palette, controller: controller),
-          Expanded(
-            child: showTerminal
-                ? EngiOSTerminalView(controller: controller)
-                : const SizedBox.expand(),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _TerminalTitleBar extends StatelessWidget {
-  final EngiOSPalette palette;
-  final EngiOSTerminalController controller;
-
-  const _TerminalTitleBar({
-    required this.palette,
-    required this.controller,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 38,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF111A29),
-        border: Border(bottom: BorderSide(color: palette.border)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.terminal_rounded, size: 15, color: Color(0xFF75A7FF)),
-          const SizedBox(width: 9),
-          const Text(
-            'ENGIOS TERMINAL',
-            style: TextStyle(
-              color: Color(0xFFDCE6F5),
-              fontFamily: 'VictorMono',
-              fontSize: 10,
-              letterSpacing: 1,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(width: 10),
-                    Text(
-            controller.shellName,
-            style: const TextStyle(
-              color: Color(0xFF8FA8C8),
-              fontFamily: 'VictorMono',
-              fontSize: 9,
-              letterSpacing: 0.5,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          const Spacer(),
-          AnimatedBuilder(
-            animation: controller,
-            builder: (context, child) {
-              final label = controller.isStarting
-                  ? 'STARTING'
-                  : controller.error != null
-                      ? 'ATTENTION'
-                      : controller.isReady
-                          ? 'CONNECTED'
-                          : 'OFFLINE';
-              final color = controller.error != null
-                  ? const Color(0xFFFFB454)
-                  : controller.isReady
-                      ? const Color(0xFF65D68A)
-                      : const Color(0xFF71839D);
-
-              return Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      color: color,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 7),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      color: color,
-                      fontFamily: 'VictorMono',
-                      fontSize: 9,
-                      letterSpacing: 0.7,
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-        ],
       ),
     );
   }

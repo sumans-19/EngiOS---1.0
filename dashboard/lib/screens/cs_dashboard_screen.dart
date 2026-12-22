@@ -19,7 +19,9 @@ import '../desktop/wallpaper.dart';
 import '../desktop/windows.dart';
 import '../models/system_telemetry.dart';
 import '../services/system_service.dart';
+import '../services/terminal_session_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/engios_terminal.dart';
 import 'mode_selection_screen.dart';
 
 /// -----------------------------------------------------------------------
@@ -71,6 +73,11 @@ class _CSDashboardScreenState extends State<CSDashboardScreen> {
   final Map<String, Offset> _winPos = <String, Offset>{};
   final List<String> _winOrder = <String>[];
   String? _aiQuestion;
+
+  // The shell behind the Terminal window. It starts when the window opens and
+  // stops when the window closes.
+  EngiOSTerminalController? _terminal;
+  final FocusNode _terminalFocus = FocusNode(debugLabel: 'terminal');
 
   // Notifications: pop-ups on screen + history for the bell.
   final List<DesktopToast> _toasts = <DesktopToast>[];
@@ -125,6 +132,9 @@ class _CSDashboardScreenState extends State<CSDashboardScreen> {
   void dispose() {
     _clockTimer?.cancel();
     _metricsSub?.cancel();
+    _terminal?.removeListener(_onTerminalChanged);
+    _terminal?.dispose();
+    _terminalFocus.dispose();
     _desktopFocus.dispose();
     super.dispose();
   }
@@ -262,6 +272,7 @@ class _CSDashboardScreenState extends State<CSDashboardScreen> {
     'git': Offset(520, 200),
     'ai': Offset(900, 110),
     'mon': Offset(360, 110),
+    'term': Offset(300, 130),
   };
 
   static const Map<String, Size> _winSize = {
@@ -269,9 +280,11 @@ class _CSDashboardScreenState extends State<CSDashboardScreen> {
     'git': Size(440, 300),
     'ai': Size(420, 440),
     'mon': Size(660, 560),
+    'term': Size(820, 480),
   };
 
   void _openWindow(String id, {String? question}) {
+    if (id == 'term') _prepareTerminal();
     setState(() {
       _winPos.putIfAbsent(
         id,
@@ -286,11 +299,46 @@ class _CSDashboardScreenState extends State<CSDashboardScreen> {
   }
 
   void _closeWindow(String id) {
+    final terminal = id == 'term' ? _terminal : null;
     setState(() {
       _winOrder.remove(id);
       _winPos.remove(id);
       _running.remove(id);
+      if (terminal != null) _terminal = null;
     });
+    if (terminal != null) {
+      terminal.removeListener(_onTerminalChanged);
+      terminal.dispose();
+      _desktopFocus.requestFocus();
+    }
+  }
+
+  /// Starts a shell for the Terminal window, or a new one if the last shell
+  /// has ended (for example after typing "exit"), and gives it the keyboard.
+  void _prepareTerminal() {
+    final old = _terminal;
+    if (old == null || old.error != null) {
+      old?.removeListener(_onTerminalChanged);
+      old?.dispose();
+      _terminal = EngiOSTerminalController()..addListener(_onTerminalChanged);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _terminal != null) _terminalFocus.requestFocus();
+    });
+  }
+
+  void _onTerminalChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// Text beside the Terminal window's name, e.g. "PowerShell · connected".
+  String get _terminalSubtitle {
+    final terminal = _terminal;
+    if (terminal == null) return '';
+    final status = terminal.isStarting
+        ? 'starting'
+        : terminal.error ?? (terminal.isReady ? 'connected' : 'offline');
+    return '${terminal.shellName} · $status';
   }
 
   void _focusWindow(String id) {
@@ -517,6 +565,7 @@ class _CSDashboardScreenState extends State<CSDashboardScreen> {
                                   : 'docker · stopped',
                             'git' => 'no project',
                             'mon' => service.hostInfo.hostname,
+                            'term' => _terminalSubtitle,
                             _ => 'not connected',
                           },
                           size: _winSize[id]!,
@@ -533,6 +582,12 @@ class _CSDashboardScreenState extends State<CSDashboardScreen> {
                             'git' => GitWindowBody(
                               colors: c,
                               onOpenProject: () => _openApp(appById('code')),
+                            ),
+                            'term' => EngiOSTerminalView(
+                              key: ObjectKey(_terminal),
+                              controller: _terminal!,
+                              colors: c,
+                              focusNode: _terminalFocus,
                             ),
                             'mon' => SystemMonitorBody(
                               colors: c,
