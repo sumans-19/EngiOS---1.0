@@ -148,6 +148,10 @@ class SystemService extends ChangeNotifier {
   // ---- Internal state ------------------------------------------------------
   Timer? _statsTimer;
 
+  // Windows telemetry: true while a PowerShell reading is running, so
+  // polling never starts a second one on top of it.
+  bool _windowsReadInFlight = false;
+
   // Delta-based CPU tracking (8-field /proc/stat parse).
   int _prevTotal = 0;
   int _prevIdle = 0;
@@ -472,7 +476,9 @@ class SystemService extends ChangeNotifier {
   /// Returns current CPU, RAM, and disk utilization for dashboard widgets.
   ///
   /// On Linux, reads real values from `/proc/stat` (CPU, delta-based),
-  /// `/proc/meminfo` (RAM), and `df -P /` (disk). On any other platform,
+  /// `/proc/meminfo` (RAM), and `df -P /` (disk). On Windows, reads real
+  /// values through one PowerShell/CIM call (see [_readWindowsMetrics]).
+  /// On any other platform,
   /// or if `/proc` is unavailable/unreadable, falls back to a plausible
   /// mocked sample so the UI never breaks in development (e.g. macOS/Windows).
   ///
@@ -511,6 +517,25 @@ class SystemService extends ChangeNotifier {
           _lastMetrics = metrics;
           _metricsController.add(metrics);
 
+          notifyListeners();
+          return _lastStats;
+        }
+      }
+
+      if (Platform.isWindows) {
+        // A reading is already running: keep the last values for this tick.
+        if (_windowsReadInFlight) return _lastStats;
+        final win = await _readWindowsMetrics();
+        if (win != null) {
+          _lastStats = SystemStats(
+            cpuUsagePercent: win.cpuUsagePercent,
+            ramUsagePercent: win.memUsagePercent,
+            totalRamMb: win.totalMemBytes / (1024 * 1024),
+            usedRamMb: win.usedMemBytes / (1024 * 1024),
+            timestamp: DateTime.now(),
+          );
+          _lastMetrics = win;
+          _metricsController.add(win);
           notifyListeners();
           return _lastStats;
         }
@@ -692,6 +717,69 @@ class SystemService extends ChangeNotifier {
       usedRamMb: usedRam,
       timestamp: DateTime.now(),
     );
+  }
+
+  /// Windows: CPU load, memory, system drive usage, uptime and OS name in a
+  /// single PowerShell call. Returns null if PowerShell or CIM is not
+  /// available, so getSystemStats falls back to mock data as before.
+  /// Also keeps [hostInfo]'s uptime and OS name up to date.
+  Future<SystemMetrics?> _readWindowsMetrics() async {
+    const script = r'''
+$ErrorActionPreference = 'Stop'
+$c = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+$o = Get-CimInstance Win32_OperatingSystem
+$d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'"
+$up = [int]((Get-Date) - $o.LastBootUpTime).TotalSeconds
+"$c|$($o.TotalVisibleMemorySize)|$($o.FreePhysicalMemory)|$($d.Size)|$($d.FreeSpace)|$up|$($o.Caption)"
+''';
+    _windowsReadInFlight = true;
+    try {
+      final r = await Process.run(
+        'powershell',
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+      );
+      if (r.exitCode != 0) {
+        _log('Windows telemetry failed: ${r.stderr}', isError: true);
+        return null;
+      }
+      final f = (r.stdout as String).trim().split('|');
+      if (f.length < 7) return null;
+
+      final cpu = double.tryParse(f[0]) ?? 0;
+      final totalKb = int.tryParse(f[1]);
+      final freeKb = int.tryParse(f[2]);
+      final diskSize = double.tryParse(f[3]);
+      final diskFree = double.tryParse(f[4]);
+      final upSeconds = int.tryParse(f[5]);
+      final caption = f.sublist(6).join('|').trim();
+      if (totalKb == null || freeKb == null || totalKb == 0) return null;
+
+      final usedKb = totalKb - freeKb;
+      final diskPct = (diskSize != null && diskFree != null && diskSize > 0)
+          ? ((diskSize - diskFree) / diskSize) * 100
+          : null;
+
+      _hostInfo = _hostInfo.copyWith(
+        osName: caption.isEmpty ? null : caption,
+        uptime: upSeconds != null ? Duration(seconds: upSeconds) : null,
+      );
+
+      return SystemMetrics(
+        cpuUsagePercent: cpu.clamp(0.0, 100.0),
+        totalMemBytes: totalKb * 1024,
+        usedMemBytes: usedKb * 1024,
+        availableMemBytes: freeKb * 1024,
+        memUsagePercent: ((usedKb / totalKb) * 100).clamp(0.0, 100.0),
+        diskUsagePercent: diskPct?.clamp(0.0, 100.0),
+        isDockerRunning: _dockerActive,
+        timestamp: DateTime.now(),
+      );
+    } catch (e) {
+      _log('Windows telemetry unavailable: $e', isError: true);
+      return null;
+    } finally {
+      _windowsReadInFlight = false;
+    }
   }
 
   SystemMetrics _mockMetrics() {

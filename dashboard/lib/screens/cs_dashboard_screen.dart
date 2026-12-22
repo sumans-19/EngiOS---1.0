@@ -5,19 +5,29 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../desktop/apps.dart';
+import '../desktop/desktop_theme.dart';
+import '../desktop/dock.dart';
+import '../desktop/hero.dart';
+import '../desktop/launcher.dart';
+import '../desktop/notification_center.dart';
+import '../desktop/system_monitor.dart';
+import '../desktop/system_panel.dart';
+import '../desktop/toasts.dart';
+import '../desktop/top_bar.dart';
+import '../desktop/wallpaper.dart';
+import '../desktop/windows.dart';
 import '../models/system_telemetry.dart';
 import '../services/system_service.dart';
 import '../theme/app_theme.dart';
-import '../widgets/telemetry/cpu_ram_gauge.dart';
-import '../widgets/telemetry/system_info_chip.dart';
 import 'mode_selection_screen.dart';
 
 /// -----------------------------------------------------------------------
-/// CSDashboardScreen
+/// CSDashboardScreen: the Calm desktop for Computer Science mode.
 /// -----------------------------------------------------------------------
-/// The primary workspace for "Computer Science / Dev Mode". Hosts the top
-/// nav (mode switcher, exam lock, live clock), a left sidebar of workspace
-/// sections, and a responsive dashboard grid of engineering widgets.
+/// Layers, back to front: wallpaper, hero, dock, windows, notifications,
+/// panels, top bar, launcher. Backend calls are unchanged: SystemService
+/// does all system work.
 /// -----------------------------------------------------------------------
 class CSDashboardScreen extends StatefulWidget {
   const CSDashboardScreen({super.key});
@@ -26,45 +36,100 @@ class CSDashboardScreen extends StatefulWidget {
   State<CSDashboardScreen> createState() => _CSDashboardScreenState();
 }
 
-enum _SidebarTab { dashboard, tools, docker, terminalCollab, enginLlm }
+/// Which panel hangs from the top bar, if any.
+enum _TopPanel { none, system, notifications }
+
+/// Overall size of the desktop UI (1.0 = original size).
+const double _uiScale = 0.86;
 
 class _CSDashboardScreenState extends State<CSDashboardScreen> {
-  _SidebarTab _selectedTab = _SidebarTab.dashboard;
-  late final DateTime _sessionStart;
   Timer? _clockTimer;
   DateTime _now = DateTime.now();
+
+  // Telemetry
+  StreamSubscription<SystemMetrics>? _metricsSub;
+  SystemMetrics _metrics = SystemMetrics.empty();
+  final List<double> _cpuHistory = List<double>.filled(40, 0, growable: true);
+  bool _hasHistory = false;
+
+  // Desktop state
+  DesktopWallpaper _wallpaper = DesktopWallpaper.aurora;
+  _TopPanel _panel = _TopPanel.none;
+  bool _launcherOpen = false;
+  final FocusNode _desktopFocus = FocusNode(debugLabel: 'desktop');
+
+  // Picked once each time the CS domain boots (hard-coded list for now).
+  final String _bootLine = pickBootLine();
+
+  // Apps
+  final Set<String> _busy = <String>{};
+  final Set<String> _running = <String>{};
+  bool _dockerStarting = false;
+  bool _dockerStopping = false;
+
+  // Windows: position per open window, and their order (last = front).
+  final Map<String, Offset> _winPos = <String, Offset>{};
+  final List<String> _winOrder = <String>[];
+  String? _aiQuestion;
+
+  // Notifications: pop-ups on screen + history for the bell.
+  final List<DesktopToast> _toasts = <DesktopToast>[];
+  final List<NotificationEntry> _history = <NotificationEntry>[];
+  int _unread = 0;
+  int _toastId = 0;
 
   @override
   void initState() {
     super.initState();
-    _sessionStart = DateTime.now();
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
 
-    // Kick off a docker status check + stats polling as soon as the
-    // workspace mounts so widgets aren't empty on first frame.
+    // Same start-up calls as before: Docker check + stats polling.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final service = context.read<SystemService>();
-      service.checkDockerStatus();
+      _metrics = service.lastMetrics;
+      _metricsSub = service.metricsStream.listen(_onMetrics);
+      service.checkDockerStatus().then((active) {
+        if (!active && mounted) {
+          _toast(
+            ToastKind.warn,
+            'Docker is stopped',
+            'The CS profile uses Docker. Start it now?',
+            actionLabel: 'Start Docker',
+            onAction: _startDocker,
+          );
+        }
+      });
       service.getSystemStats();
       service.startStatsPolling();
+    });
+  }
+
+  void _onMetrics(SystemMetrics m) {
+    if (!mounted) return;
+    setState(() {
+      _metrics = m;
+      if (!_hasHistory) {
+        // First reading: start the graph flat at the current value.
+        _cpuHistory.fillRange(0, _cpuHistory.length, m.cpuUsagePercent);
+        _hasHistory = true;
+      }
+      _cpuHistory
+        ..removeAt(0)
+        ..add(m.cpuUsagePercent);
     });
   }
 
   @override
   void dispose() {
     _clockTimer?.cancel();
+    _metricsSub?.cancel();
+    _desktopFocus.dispose();
     super.dispose();
   }
 
-  String get _sessionUptimeLabel {
-    final d = _now.difference(_sessionStart);
-    final h = d.inHours.toString().padLeft(2, '0');
-    final m = (d.inMinutes % 60).toString().padLeft(2, '0');
-    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
-    return '$h:$m:$s';
-  }
+  // ---- Actions kept from the previous dashboard ----------------------------
 
   void _confirmExamLock() {
     showDialog(
@@ -83,7 +148,10 @@ class _CSDashboardScreenState extends State<CSDashboardScreen> {
           style: AppTheme.monoStyle(AppColors.textSecondaryDark, size: 12.5),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: AppColors.amber),
             onPressed: () async {
@@ -102,1054 +170,483 @@ class _CSDashboardScreenState extends State<CSDashboardScreen> {
     );
   }
 
-  void _switchMode(String modeKey) {
-    if (modeKey == 'cs') return; // already here
+  void _switchDomain() {
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const ModeSelectionScreen()),
       (route) => false,
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.obsidian,
-      body: Column(
-        children: [
-          _TopNavBar(
-            uptimeLabel: _sessionUptimeLabel,
-            clockLabel: '${_now.hour.toString().padLeft(2, '0')}:'
-                '${_now.minute.toString().padLeft(2, '0')}:'
-                '${_now.second.toString().padLeft(2, '0')}',
-            onModeSelected: _switchMode,
-            onQuickLock: _confirmExamLock,
-          ),
-          const Divider(height: 1, color: AppColors.slateBorder),
-          Expanded(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _Sidebar(
-                  selected: _selectedTab,
-                  onSelect: (tab) => setState(() => _selectedTab = tab),
-                ),
-                const VerticalDivider(width: 1, color: AppColors.slateBorder),
-                Expanded(
-                  child: _selectedTab == _SidebarTab.dashboard
-                      ? const _DashboardTabContent()
-                      : _PlaceholderTab(tab: _selectedTab),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
+  // ---- Notifications -----------------------------------------------------------
+
+  void _toast(
+    ToastKind kind,
+    String title,
+    String body, {
+    String? actionLabel,
+    VoidCallback? onAction,
+    Duration? autoClose,
+  }) {
+    final id = ++_toastId;
+    final t = DesktopToast(
+      id: id,
+      kind: kind,
+      title: title,
+      body: body,
+      actionLabel: actionLabel,
+      onAction: onAction,
     );
-  }
-}
-
-/// -----------------------------------------------------------------------
-/// _TopNavBar
-/// -----------------------------------------------------------------------
-class _TopNavBar extends StatelessWidget {
-  final String uptimeLabel;
-  final String clockLabel;
-  final ValueChanged<String> onModeSelected;
-  final VoidCallback onQuickLock;
-
-  const _TopNavBar({
-    required this.uptimeLabel,
-    required this.clockLabel,
-    required this.onModeSelected,
-    required this.onQuickLock,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 60,
-      color: AppColors.obsidian,
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: Row(
-        children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: const BoxDecoration(color: AppColors.emerald, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            'EngiOS // CS WORKSPACE ACTIVE',
-            style: AppTheme.monoStyle(AppColors.textPrimaryDark, size: 13, weight: FontWeight.w600),
-          ),
-          const SizedBox(width: 24),
-          _ModeSwitcher(onSelected: onModeSelected),
-          const Spacer(),
-          Consumer<SystemService>(
-            builder: (context, svc, _) => Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                OsKernelChip(hostInfo: svc.hostInfo),
-                const SizedBox(width: 8),
-                DockerStatusChip(
-                  isActive: svc.dockerActive,
-                  onTap: () => svc.checkDockerStatus(),
-                ),
-                const SizedBox(width: 16),
-              ],
-            ),
-          ),
-          OutlinedButton.icon(
-            onPressed: onQuickLock,
-            icon: const Icon(Icons.lock_clock_rounded, size: 15),
-            label: const Text('Quick Lock'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.amber,
-              side: const BorderSide(color: AppColors.amber, width: 1.1),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            ),
-          ),
-          const SizedBox(width: 20),
-          Icon(Icons.timer_outlined, size: 15, color: AppColors.textSecondaryDark),
-          const SizedBox(width: 6),
-          Text(uptimeLabel, style: AppTheme.monoStyle(AppColors.textSecondaryDark, size: 12.5)),
-          const SizedBox(width: 18),
-          Icon(Icons.schedule_rounded, size: 15, color: AppColors.cyan),
-          const SizedBox(width: 6),
-          Text(clockLabel, style: AppTheme.monoStyle(AppColors.cyan, size: 12.5, weight: FontWeight.w600)),
-        ],
-      ),
-    );
-  }
-}
-
-class _ModeSwitcher extends StatelessWidget {
-  final ValueChanged<String> onSelected;
-  const _ModeSwitcher({required this.onSelected});
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<String>(
-      onSelected: onSelected,
-      offset: const Offset(0, 44),
-      color: AppColors.slateElevated,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: const BorderSide(color: AppColors.slateBorder),
-      ),
-      itemBuilder: (ctx) => [
-        _menuItem('cs', 'Computer Science', Icons.terminal_rounded, current: true),
-        _menuItem('iot', 'Electronics / IoT', Icons.memory_rounded),
-        _menuItem('mech', 'Mechanical / CAD', Icons.precision_manufacturing_rounded),
-      ],
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: AppDecorations.flatPanel(radius: 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('Dev Mode', style: AppTheme.monoStyle(AppColors.textPrimaryDark, size: 12)),
-            const SizedBox(width: 6),
-            const Icon(Icons.expand_more_rounded, size: 16, color: AppColors.textSecondaryDark),
-          ],
-        ),
-      ),
-    );
-  }
-
-  PopupMenuItem<String> _menuItem(String key, String label, IconData icon, {bool current = false}) {
-    return PopupMenuItem<String>(
-      value: key,
-      child: Row(
-        children: [
-          Icon(icon, size: 16, color: current ? AppColors.cyan : AppColors.textSecondaryDark),
-          const SizedBox(width: 10),
-          Text(
-            label,
-            style: TextStyle(
-              color: current ? AppColors.cyan : AppColors.textPrimaryDark,
-              fontSize: 13,
-              fontWeight: current ? FontWeight.w600 : FontWeight.w400,
-            ),
-          ),
-          if (current) ...[
-            const Spacer(),
-            const Icon(Icons.check_rounded, size: 15, color: AppColors.cyan),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// -----------------------------------------------------------------------
-/// _Sidebar
-/// -----------------------------------------------------------------------
-class _Sidebar extends StatelessWidget {
-  final _SidebarTab selected;
-  final ValueChanged<_SidebarTab> onSelect;
-
-  const _Sidebar({required this.selected, required this.onSelect});
-
-  static const _entries = [
-    (_SidebarTab.dashboard, 'Dashboard', Icons.dashboard_rounded),
-    (_SidebarTab.tools, 'Tools & IDEs', Icons.build_rounded),
-    (_SidebarTab.docker, 'Docker / Containers', Icons.dns_rounded),
-    (_SidebarTab.terminalCollab, 'Terminal Collab', Icons.groups_rounded),
-    (_SidebarTab.enginLlm, 'Engin-LLM Assistant', Icons.psychology_alt_rounded),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 232,
-      color: AppColors.obsidian,
-      padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final entry in _entries) ...[
-            _SidebarItem(
-              label: entry.$2,
-              icon: entry.$3,
-              isSelected: selected == entry.$1,
-              onTap: () => onSelect(entry.$1),
-            ),
-            const SizedBox(height: 4),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _SidebarItem extends StatefulWidget {
-  final String label;
-  final IconData icon;
-  final bool isSelected;
-  final VoidCallback onTap;
-
-  const _SidebarItem({
-    required this.label,
-    required this.icon,
-    required this.isSelected,
-    required this.onTap,
-  });
-
-  @override
-  State<_SidebarItem> createState() => _SidebarItemState();
-}
-
-class _SidebarItemState extends State<_SidebarItem> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final active = widget.isSelected;
-    final bg = active
-        ? AppColors.cyan.withValues(alpha: 0.12)
-        : (_hovered ? AppColors.slateElevated : Colors.transparent);
-
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(9),
-            border: active ? Border.all(color: AppColors.cyan.withValues(alpha: 0.4)) : null,
-          ),
-          child: Row(
-            children: [
-              Icon(widget.icon, size: 17, color: active ? AppColors.cyan : AppColors.textSecondaryDark),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  widget.label,
-                  style: TextStyle(
-                    color: active ? AppColors.cyan : AppColors.textSecondaryDark,
-                    fontSize: 13,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PlaceholderTab extends StatelessWidget {
-  final _SidebarTab tab;
-  const _PlaceholderTab({required this.tab});
-
-  String get _label {
-    switch (tab) {
-      case _SidebarTab.tools:
-        return 'Tools & IDEs';
-      case _SidebarTab.docker:
-        return 'Docker / Containers';
-      case _SidebarTab.terminalCollab:
-        return 'Terminal Collab';
-      case _SidebarTab.enginLlm:
-        return 'Engin-LLM Assistant';
-      case _SidebarTab.dashboard:
-        return 'Dashboard';
+    setState(() {
+      _toasts.add(t);
+      if (_toasts.length > 3) _toasts.removeAt(0);
+      _history.add(NotificationEntry(t, DateTime.now()));
+      if (_panel != _TopPanel.notifications) _unread++;
+    });
+    if (autoClose != null) {
+      Future.delayed(autoClose, () => _closeToast(id));
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.construction_rounded, size: 36, color: AppColors.slateMuted),
-          const SizedBox(height: 12),
-          Text(
-            '$_label — Coming Soon',
-            style: AppTheme.monoStyle(AppColors.textSecondaryDark, size: 13),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// -----------------------------------------------------------------------
-/// _DashboardTabContent — the main grid of engineering widgets.
-/// -----------------------------------------------------------------------
-class _DashboardTabContent extends StatelessWidget {
-  const _DashboardTabContent();
-
-  @override
-  Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final isWide = constraints.maxWidth > 1080;
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const _TelemetryHud(),
-              const SizedBox(height: 20),
-              const _ActiveRoleBanner(),
-              const SizedBox(height: 20),
-              const _QuickLauncherGrid(),
-              const SizedBox(height: 20),
-              if (isWide)
-                IntrinsicHeight(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: const [
-                      Expanded(flex: 5, child: _ToolchainMonitorCard()),
-                      SizedBox(width: 20),
-                      Expanded(flex: 5, child: _EnginLlmDebuggerCard()),
-                    ],
-                  ),
-                )
-              else ...[
-                const _ToolchainMonitorCard(),
-                const SizedBox(height: 20),
-                const _EnginLlmDebuggerCard(),
-              ],
-              const SizedBox(height: 20),
-              const _WorkspaceFolderCard(),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-/// -----------------------------------------------------------------------
-/// _TelemetryHud — live CPU / RAM / Disk / Docker metrics panel.
-/// -----------------------------------------------------------------------
-class _TelemetryHud extends StatelessWidget {
-  const _TelemetryHud();
-
-  @override
-  Widget build(BuildContext context) {
-    return StreamBuilder<SystemMetrics>(
-      stream: context.read<SystemService>().metricsStream,
-      initialData: context.read<SystemService>().lastMetrics,
-      builder: (context, snap) {
-        final m = snap.data ?? SystemMetrics.empty();
-        return Container(
-          padding: const EdgeInsets.all(20),
-          decoration: AppDecorations.flatPanel(radius: 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('System Telemetry',
-                  style: AppTheme.monoStyle(AppColors.textSecondaryDark, size: 11.5, weight: FontWeight.w600)),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  DualRingGauge(cpuPercent: m.cpuUsagePercent, ramPercent: m.memUsagePercent),
-                  const SizedBox(width: 24),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _MetricRow(label: 'CPU', value: '${m.cpuUsagePercent.toStringAsFixed(1)}%'),
-                        const SizedBox(height: 8),
-                        _MetricRow(
-                            label: 'RAM',
-                            value: '${m.usedMemGb.toStringAsFixed(1)} / ${m.totalMemGb.toStringAsFixed(1)} GB'),
-                        const SizedBox(height: 8),
-                        if (m.diskUsagePercent != null)
-                          _MetricRow(label: 'Disk', value: '${m.diskUsagePercent!.toStringAsFixed(1)}%'),
-                        const SizedBox(height: 8),
-                        _MetricRow(
-                          label: 'Docker',
-                          value: m.isDockerRunning ? 'Running' : 'Stopped',
-                          valueColor: m.isDockerRunning ? AppColors.emerald : AppColors.amber,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _MetricRow extends StatelessWidget {
-  final String label;
-  final String value;
-  final Color? valueColor;
-
-  const _MetricRow({required this.label, required this.value, this.valueColor});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 60,
-          child: Text(label,
-              style: const TextStyle(color: AppColors.textSecondaryDark, fontSize: 12.5)),
-        ),
-        Expanded(
-          child: Text(
-            value,
-            style: AppTheme.monoStyle(valueColor ?? AppColors.textPrimaryDark,
-                size: 12.5, weight: FontWeight.w600),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// -----------------------------------------------------------------------
-/// 1. Active Role Banner
-/// -----------------------------------------------------------------------
-class _ActiveRoleBanner extends StatefulWidget {
-  const _ActiveRoleBanner();
-
-  @override
-  State<_ActiveRoleBanner> createState() => _ActiveRoleBannerState();
-}
-
-class _ActiveRoleBannerState extends State<_ActiveRoleBanner> with SingleTickerProviderStateMixin {
-  late final AnimationController _pulseController;
-
-  @override
-  void initState() {
-    super.initState();
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1400),
-    )..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _pulseController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
-      decoration: AppDecorations.glowCard(
-        glowColor: AppColors.emerald,
-        glowOpacity: 0.18,
-        glowBlur: 22,
-      ),
-      child: Row(
-        children: [
-          AnimatedBuilder(
-            animation: _pulseController,
-            builder: (context, child) {
-              final t = _pulseController.value;
-              return Container(
-                width: 12,
-                height: 12,
-                decoration: BoxDecoration(
-                  color: AppColors.emerald,
-                  shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppColors.emerald.withValues(alpha: 0.5 + (t * 0.4)),
-                      blurRadius: 6 + (t * 10),
-                      spreadRadius: 1 + (t * 2),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'CS MODE ACTIVE',
-                  style: TextStyle(
-                    color: AppColors.emerald,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.0,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  'Kernel Params: Compilation Boosted',
-                  style: AppTheme.monoStyle(AppColors.textSecondaryDark, size: 12),
-                ),
-              ],
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: AppDecorations.statusPill(AppColors.emerald),
-            child: Text(
-              'OPTIMIZED',
-              style: TextStyle(
-                color: AppColors.emerald,
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.6,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// -----------------------------------------------------------------------
-/// 2. Quick Launcher Grid
-/// -----------------------------------------------------------------------
-class _QuickLauncherGrid extends StatelessWidget {
-  const _QuickLauncherGrid();
-
-  static const _apps = [
-    ('VS Code', Icons.code_rounded, 'code'),
-    ('Terminal', Icons.terminal_rounded, 'gnome-terminal'),
-    ('Postman', Icons.send_rounded, 'postman'),
-    ('Docker Desktop', Icons.dns_rounded, 'docker-desktop'),
-    ('Web Browser', Icons.public_rounded, 'firefox'),
-  ];
-
-  Future<void> _launch(BuildContext context, String command, String label) async {
-    final service = context.read<SystemService>();
-    final result = await service.launchApp(command);
-
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          result.success ? '$label launched.' : 'Failed to launch $label: ${result.error ?? result.stderr}',
-        ),
-        backgroundColor: result.success ? AppColors.slateElevated : AppColors.amberDim,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: AppDecorations.flatPanel(radius: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Quick Launcher', style: AppTheme.monoStyle(AppColors.textSecondaryDark, size: 11.5, weight: FontWeight.w600)),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 14,
-            runSpacing: 14,
-            children: [
-              for (final app in _apps)
-                _LauncherButton(
-                  label: app.$1,
-                  icon: app.$2,
-                  onTap: () => _launch(context, app.$3, app.$1),
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _LauncherButton extends StatefulWidget {
-  final String label;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  const _LauncherButton({required this.label, required this.icon, required this.onTap});
-
-  @override
-  State<_LauncherButton> createState() => _LauncherButtonState();
-}
-
-class _LauncherButtonState extends State<_LauncherButton> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          width: 108,
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          decoration: BoxDecoration(
-            color: AppColors.slateElevated,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: _hovered ? AppColors.cyan.withValues(alpha: 0.7) : AppColors.slateBorder,
-              width: 1.1,
-            ),
-            boxShadow: _hovered
-                ? [BoxShadow(color: AppColors.cyan.withValues(alpha: 0.22), blurRadius: 16, spreadRadius: -3)]
-                : [],
-          ),
-          child: Column(
-            children: [
-              Icon(widget.icon, size: 22, color: _hovered ? AppColors.cyan : AppColors.textSecondaryDark),
-              const SizedBox(height: 10),
-              Text(
-                widget.label,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: _hovered ? AppColors.textPrimaryDark : AppColors.textSecondaryDark,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// -----------------------------------------------------------------------
-/// 3. Container & Toolchain Monitor Card
-/// -----------------------------------------------------------------------
-class _ToolchainMonitorCard extends StatefulWidget {
-  const _ToolchainMonitorCard();
-
-  @override
-  State<_ToolchainMonitorCard> createState() => _ToolchainMonitorCardState();
-}
-
-class _ToolchainMonitorCardState extends State<_ToolchainMonitorCard> {
-  String _nodeVersion = 'Detecting...';
-  String _pythonVersion = 'Detecting...';
-  String _gccVersion = 'Detecting...';
-  bool _isToggling = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _detectToolchain();
-  }
-
-  Future<void> _detectToolchain() async {
-    final node = await _versionOf('node', ['--version']);
-    final python = await _versionOf('python3', ['--version']);
-    final gcc = await _versionOf('gcc', ['-dumpversion']);
-
+  void _closeToast(int id) {
     if (!mounted) return;
+    setState(() => _toasts.removeWhere((t) => t.id == id));
+  }
+
+  void _togglePanel(_TopPanel p) {
     setState(() {
-      _nodeVersion = node ?? 'Not detected';
-      _pythonVersion = python ?? 'Not detected';
-      _gccVersion = gcc != null ? 'GCC $gcc' : 'Not detected';
+      _panel = _panel == p ? _TopPanel.none : p;
+      if (_panel == _TopPanel.notifications) {
+        _unread = 0;
+        _toasts.clear(); // they are all in the list now
+      }
     });
   }
 
-  Future<String?> _versionOf(String executable, List<String> args) async {
-    try {
-      final result = await Process.run(executable, args);
-      if (result.exitCode != 0) return null;
-      final out = (result.stdout.toString() + result.stderr.toString()).trim();
-      return out.split('\n').first;
-    } catch (_) {
-      return null;
+  // ---- Apps and windows ----------------------------------------------------------
+
+  Future<void> _openApp(DesktopApp app) async {
+    setState(() => _launcherOpen = false);
+
+    if (app.action == AppAction.window) {
+      _openWindow(app.id);
+      return;
+    }
+    if (_busy.contains(app.id)) return;
+
+    setState(() => _busy.add(app.id));
+    final result = await context.read<SystemService>().launchApp(app.command!);
+    if (!mounted) return;
+    setState(() {
+      _busy.remove(app.id);
+      if (result.success) _running.add(app.id);
+    });
+
+    if (result.success) {
+      _toast(
+        ToastKind.ok,
+        '${app.name} is open',
+        'Launched successfully.',
+        autoClose: const Duration(seconds: 3),
+      );
+    } else {
+      _toast(
+        ToastKind.err,
+        "Couldn't open ${app.name}",
+        result.error ?? result.stderr,
+      );
     }
   }
 
-  Future<void> _toggleDocker(bool currentlyActive) async {
-    setState(() => _isToggling = true);
+  static const Map<String, Offset> _defaultWinPos = {
+    'ctr': Offset(130, 140),
+    'git': Offset(520, 200),
+    'ai': Offset(900, 110),
+    'mon': Offset(360, 110),
+  };
+
+  static const Map<String, Size> _winSize = {
+    'ctr': Size(460, 320),
+    'git': Size(440, 300),
+    'ai': Size(420, 440),
+    'mon': Size(660, 560),
+  };
+
+  void _openWindow(String id, {String? question}) {
+    setState(() {
+      _winPos.putIfAbsent(
+        id,
+        () => _defaultWinPos[id] ?? const Offset(300, 150),
+      );
+      _winOrder
+        ..remove(id)
+        ..add(id);
+      _running.add(id);
+      if (id == 'ai') _aiQuestion = question;
+    });
+  }
+
+  void _closeWindow(String id) {
+    setState(() {
+      _winOrder.remove(id);
+      _winPos.remove(id);
+      _running.remove(id);
+    });
+  }
+
+  void _focusWindow(String id) {
+    if (_winOrder.isNotEmpty && _winOrder.last == id) return;
+    setState(() {
+      _winOrder
+        ..remove(id)
+        ..add(id);
+    });
+  }
+
+  void _moveWindow(String id, Offset delta, Size screen) {
+    setState(() {
+      final p = (_winPos[id] ?? Offset.zero) + delta;
+      final size = _winSize[id]!;
+      _winPos[id] = Offset(
+        p.dx.clamp(-size.width + 80, screen.width - 80),
+        p.dy.clamp(60, screen.height - 60),
+      );
+    });
+  }
+
+  // Same Docker logic as the previous dashboard: systemctl, then re-check.
+  Future<void> _startDocker() => _setDocker(true);
+
+  Future<void> _setDocker(bool start) async {
+    final service = context.read<SystemService>();
+    if (_dockerStarting || _dockerStopping) return;
+    if (start == service.dockerActive) return;
+    setState(() {
+      start ? _dockerStarting = true : _dockerStopping = true;
+      _toasts.removeWhere((t) => t.actionLabel == 'Start Docker');
+    });
     try {
-      final action = currentlyActive ? 'stop' : 'start';
-      await Process.run('systemctl', [action, 'docker']);
+      await Process.run('systemctl', [start ? 'start' : 'stop', 'docker']);
     } catch (_) {
       // Surfaced via checkDockerStatus() below regardless of outcome.
     } finally {
       if (mounted) {
-        await context.read<SystemService>().checkDockerStatus();
-        setState(() => _isToggling = false);
+        final active = await service.checkDockerStatus();
+        if (mounted) {
+          setState(() {
+            _dockerStarting = false;
+            _dockerStopping = false;
+          });
+          if (start) {
+            active
+                ? _toast(
+                    ToastKind.ok,
+                    'Docker is running',
+                    'Containers are ready to use.',
+                    autoClose: const Duration(seconds: 3),
+                  )
+                : _toast(
+                    ToastKind.err,
+                    "Docker didn't start",
+                    'Check that the docker service is installed and you have permission.',
+                  );
+          } else if (active) {
+            _toast(
+              ToastKind.err,
+              "Docker didn't stop",
+              'You may need permission to stop the docker service.',
+            );
+          }
+        }
       }
     }
   }
 
+  /// Opens EngiOS's own System Monitor window (no external app needed).
+  void _openSystemMonitor() {
+    setState(() => _panel = _TopPanel.none);
+    _openWindow('mon');
+  }
+
+  void _openWorkspace() => _openApp(appById('code'));
+
+  void _openLauncher() => setState(() {
+    _launcherOpen = true;
+    _panel = _TopPanel.none;
+  });
+
+  void _closeLauncher() {
+    setState(() => _launcherOpen = false);
+    _desktopFocus.requestFocus();
+  }
+
+  /// Space opens the launcher, but only when nothing else has the keyboard
+  /// (so typing a space in the Engin-LLM chat does not open it).
+  KeyEventResult _onDesktopKey(FocusNode node, KeyEvent e) {
+    if (e is KeyDownEvent &&
+        e.logicalKey == LogicalKeyboardKey.space &&
+        !_launcherOpen &&
+        FocusManager.instance.primaryFocus == _desktopFocus) {
+      _openLauncher();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  String get _userName {
+    final env = Platform.environment;
+    var raw = env['USER'] ?? env['LOGNAME'] ?? '';
+    if (raw.isEmpty && (env['HOME'] ?? '').isNotEmpty) {
+      raw = env['HOME']!.split('/').where((p) => p.isNotEmpty).last;
+    }
+    if (raw.isEmpty) return '';
+    return raw[0].toUpperCase() + raw.substring(1);
+  }
+
+  String _partOfDay() {
+    final h = _now.hour;
+    if (h < 12) return 'morning';
+    if (h < 18) return 'afternoon';
+    return 'evening';
+  }
+
+  // ---- Build -----------------------------------------------------------------
+
   @override
   Widget build(BuildContext context) {
+    final theme = context.watch<EngiOSThemeProvider>().selectedTheme;
+    final c = DesktopColors.of(theme);
     final service = context.watch<SystemService>();
-    final dockerActive = service.dockerActive;
+    final dockerBusy = _dockerStarting || _dockerStopping;
 
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: AppDecorations.flatPanel(radius: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Container & Toolchain Monitor',
-              style: AppTheme.monoStyle(AppColors.textSecondaryDark, size: 11.5, weight: FontWeight.w600)),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Icon(Icons.circle, size: 9, color: dockerActive ? AppColors.emerald : AppColors.amber),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Docker Daemon: ${dockerActive ? 'Running' : 'Stopped'}',
-                  style: const TextStyle(color: AppColors.textPrimaryDark, fontSize: 13, fontWeight: FontWeight.w500),
-                ),
-              ),
-              _isToggling
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : TextButton(
-                      onPressed: () => _toggleDocker(dockerActive),
-                      child: Text(dockerActive ? 'Stop' : 'Start'),
-                    ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          const Divider(color: AppColors.slateBorder, height: 20),
-          _toolRow('Node.js', _nodeVersion),
-          const SizedBox(height: 10),
-          _toolRow('Python', _pythonVersion),
-          const SizedBox(height: 10),
-          _toolRow('GCC', _gccVersion),
-        ],
-      ),
-    );
-  }
-
-  Widget _toolRow(String label, String value) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 80,
-          child: Text(label, style: const TextStyle(color: AppColors.textSecondaryDark, fontSize: 12.5)),
-        ),
-        Expanded(
-          child: Text(
-            value,
-            style: AppTheme.monoStyle(AppColors.textPrimaryDark, size: 12, weight: FontWeight.w500),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// -----------------------------------------------------------------------
-/// 4. Engin-LLM Quick Debugger Card
-/// -----------------------------------------------------------------------
-class _EnginLlmDebuggerCard extends StatefulWidget {
-  const _EnginLlmDebuggerCard();
-
-  @override
-  State<_EnginLlmDebuggerCard> createState() => _EnginLlmDebuggerCardState();
-}
-
-class _EnginLlmDebuggerCardState extends State<_EnginLlmDebuggerCard> {
-  final TextEditingController _logController = TextEditingController();
-  String? _suggestion;
-  bool _isThinking = false;
-
-  @override
-  void dispose() {
-    _logController.dispose();
-    super.dispose();
-  }
-
-  /// Placeholder local-heuristic diagnosis. Swap this out for a real call
-  /// into the Engin-LLM local inference service once that integration is
-  /// wired up — this keeps the UI fully functional in the meantime.
-  Future<void> _diagnose() async {
-    final log = _logController.text.trim();
-    if (log.isEmpty) return;
-
-    setState(() {
-      _isThinking = true;
-      _suggestion = null;
-    });
-
-    await Future.delayed(const Duration(milliseconds: 900));
-
-    String suggestion;
-    final lower = log.toLowerCase();
-    if (lower.contains('permission denied')) {
-      suggestion = 'Permission denied detected. Check file/socket ownership '
-          '(e.g. `ls -l`) and confirm your user is in the required group '
-          '(e.g. `docker`, `dialout`) — a re-login may be needed after adding one.';
-    } else if (lower.contains('modulenotfounderror') || lower.contains('no module named')) {
-      suggestion = 'Missing Python module. Confirm you\'re in the correct '
-          'virtualenv, then run `pip install <module>` or check `requirements.txt`.';
-    } else if (lower.contains('econnrefused') || lower.contains('connection refused')) {
-      suggestion = 'Connection refused — the target service likely isn\'t '
-          'listening on that port yet. Verify it\'s running and the port matches.';
-    } else if (lower.contains('segmentation fault')) {
-      suggestion = 'Segfault detected. Rebuild with `-g` and run under `gdb` '
-          'or `valgrind` to localize the faulting instruction and stack frame.';
-    } else {
-      suggestion = 'No known pattern matched. Try isolating the first error '
-          'in the log (root cause is usually the earliest failure, not the last).';
-    }
-
-    if (!mounted) return;
-    setState(() {
-      _isThinking = false;
-      _suggestion = suggestion;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: AppDecorations.flatPanel(radius: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Text('Engin-LLM Quick Debugger',
-                  style: AppTheme.monoStyle(AppColors.textSecondaryDark, size: 11.5, weight: FontWeight.w600)),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: AppDecorations.statusPill(AppColors.cyan, radius: 6),
-                child: Text('LOCAL', style: AppTheme.monoStyle(AppColors.cyan, size: 9.5, weight: FontWeight.w700)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Container(
-            decoration: BoxDecoration(
-              color: AppColors.obsidian,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppColors.slateBorder),
-            ),
-            padding: const EdgeInsets.all(12),
-            child: TextField(
-              controller: _logController,
-              maxLines: 5,
-              minLines: 5,
-              style: AppTheme.monoStyle(AppColors.textPrimaryDark, size: 12),
-              decoration: InputDecoration(
-                border: InputBorder.none,
-                isCollapsed: true,
-                hintText: 'Paste stack trace or error log here...',
-                hintStyle: AppTheme.monoStyle(AppColors.textDisabledDark, size: 12),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerRight,
-            child: ElevatedButton.icon(
-              onPressed: _isThinking ? null : _diagnose,
-              icon: _isThinking
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.obsidian),
-                    )
-                  : const Icon(Icons.psychology_alt_rounded, size: 16),
-              label: Text(_isThinking ? 'Analyzing...' : 'Diagnose'),
-            ),
-          ),
-          if (_suggestion != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: AppColors.emerald.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: AppColors.emerald.withValues(alpha: 0.35)),
-              ),
-              child: Text(
-                _suggestion!,
-                style: AppTheme.monoStyle(AppColors.textPrimaryDark, size: 12, weight: FontWeight.w400),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// -----------------------------------------------------------------------
-/// 5. Active Workspace Folder Card
-/// -----------------------------------------------------------------------
-class _WorkspaceFolderCard extends StatefulWidget {
-  const _WorkspaceFolderCard();
-
-  @override
-  State<_WorkspaceFolderCard> createState() => _WorkspaceFolderCardState();
-}
-
-class _WorkspaceFolderCardState extends State<_WorkspaceFolderCard> {
-  static const _projectPath = '~/Projects/Current';
-  String _branch = 'Detecting...';
-  bool _isInitializing = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _detectBranch();
-  }
-
-  String get _resolvedPath {
-    final home = Platform.environment['HOME'] ?? '';
-    return _projectPath.replaceFirst('~', home);
-  }
-
-  Future<void> _detectBranch() async {
-    try {
-      final dir = Directory(_resolvedPath);
-      if (!await dir.exists()) {
-        if (!mounted) return;
-        setState(() => _branch = 'No project found');
-        return;
-      }
-      final result = await Process.run(
-        'git',
-        ['rev-parse', '--abbrev-ref', 'HEAD'],
-        workingDirectory: _resolvedPath,
-      );
-      if (!mounted) return;
-      setState(() {
-        _branch = result.exitCode == 0 ? result.stdout.toString().trim() : 'Not a git repo';
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _branch = 'Unavailable');
-    }
-  }
-
-  Future<void> _initializeEfsProject() async {
-    setState(() => _isInitializing = true);
-    try {
-      await Directory(_resolvedPath).create(recursive: true);
-      await Process.run('git', ['init'], workingDirectory: _resolvedPath);
-    } catch (_) {
-      // Errors surface implicitly via the branch re-check below.
-    } finally {
-      await _detectBranch();
-      if (mounted) setState(() => _isInitializing = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: AppDecorations.flatPanel(radius: 14),
-      child: Row(
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: AppColors.cyan.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: AppColors.cyan.withValues(alpha: 0.35)),
-            ),
-            child: const Icon(Icons.folder_open_rounded, color: AppColors.cyan, size: 20),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Active Workspace',
-                  style: AppTheme.monoStyle(AppColors.textSecondaryDark, size: 11.5, weight: FontWeight.w600),
-                ),
-                const SizedBox(height: 4),
-                Text(_projectPath, style: AppTheme.monoStyle(AppColors.textPrimaryDark, size: 13, weight: FontWeight.w500)),
-                const SizedBox(height: 6),
-                Row(
+    return Scaffold(
+      backgroundColor: c.mBase,
+      body: Focus(
+        focusNode: _desktopFocus,
+        autofocus: true,
+        onKeyEvent: _onDesktopKey,
+        child: LayoutBuilder(
+          builder: (context, outer) {
+            // The desktop is laid out on a slightly larger virtual screen and
+            // scaled down by _uiScale. Change that one number to make the
+            // whole desktop bigger or smaller.
+            final screen = Size(
+              outer.maxWidth / _uiScale,
+              outer.maxHeight / _uiScale,
+            );
+            return FittedBox(
+              fit: BoxFit.fill,
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: screen.width,
+                height: screen.height,
+                child: Stack(
+                  fit: StackFit.expand,
                   children: [
-                    const Icon(Icons.call_split_rounded, size: 13, color: AppColors.emerald),
-                    const SizedBox(width: 5),
-                    Text(_branch, style: AppTheme.monoStyle(AppColors.emerald, size: 12)),
+                    // 1. Wallpaper (clicking it gives the keyboard back to the desktop)
+                    GestureDetector(
+                      onTap: () => _desktopFocus.requestFocus(),
+                      child: DesktopWallpaperView(
+                        colors: c,
+                        wallpaper: _wallpaper,
+                      ),
+                    ),
+
+                    // 2. Hero (scales down to fit smaller screens, e.g. a VirtualBox window)
+                    Positioned(
+                      top: 70,
+                      bottom: 200,
+                      left: 24,
+                      right: 24,
+                      child: Center(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: DesktopHero(
+                            colors: c,
+                            greeting: _userName.isEmpty
+                                ? 'Good ${_partOfDay()}'
+                                : 'Good ${_partOfDay()}, $_userName',
+                            bootLine: _bootLine,
+                            docker: service.dockerActive
+                                ? DockerState.running
+                                : (_dockerStarting
+                                      ? DockerState.starting
+                                      : DockerState.stopped),
+                            busy: _busy,
+                            onSearch: _openLauncher,
+                            onOpenWorkspace: _openWorkspace,
+                            onOpenProject: () => _openApp(appById('code')),
+                            onOpenTerminal: () => _openApp(appById('term')),
+                            onDocker: service.dockerActive
+                                ? () => _openWindow('ctr')
+                                : _startDocker,
+                            onAskAi: () => _openWindow('ai'),
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    // 3. Dock
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 18,
+                      child: Center(
+                        child: DesktopDock(
+                          colors: c,
+                          busy: _busy,
+                          running: _running,
+                          onOpen: _openApp,
+                          onAllApps: _openLauncher,
+                        ),
+                      ),
+                    ),
+
+                    // 4. Windows (last in the list is in front)
+                    for (final id in _winOrder)
+                      Positioned(
+                        key: ValueKey('win-$id'),
+                        left: _winPos[id]!.dx,
+                        top: _winPos[id]!.dy,
+                        child: DesktopWindow(
+                          colors: c,
+                          app: appById(id),
+                          subtitle: switch (id) {
+                            'ctr' =>
+                              service.dockerActive
+                                  ? 'docker · online'
+                                  : 'docker · stopped',
+                            'git' => 'no project',
+                            'mon' => service.hostInfo.hostname,
+                            _ => 'not connected',
+                          },
+                          size: _winSize[id]!,
+                          onDrag: (d) => _moveWindow(id, d, screen),
+                          onFocus: () => _focusWindow(id),
+                          onClose: () => _closeWindow(id),
+                          child: switch (id) {
+                            'ctr' => ContainersWindowBody(
+                              colors: c,
+                              dockerActive: service.dockerActive,
+                              busy: dockerBusy,
+                              onDockerToggle: _setDocker,
+                            ),
+                            'git' => GitWindowBody(
+                              colors: c,
+                              onOpenProject: () => _openApp(appById('code')),
+                            ),
+                            'mon' => SystemMonitorBody(
+                              colors: c,
+                              metrics: _metrics,
+                              cpuHistory: List<double>.of(_cpuHistory),
+                              host: service.hostInfo,
+                              sessionUptime: service.appUptime,
+                            ),
+                            _ => EnginChatBody(
+                              key: ValueKey('chat-$_aiQuestion'),
+                              colors: c,
+                              initialQuestion: _aiQuestion,
+                            ),
+                          },
+                        ),
+                      ),
+
+                    // 5. Notification pop-ups
+                    Positioned(
+                      top: 66,
+                      right: 20,
+                      child: ToastStack(
+                        colors: c,
+                        toasts: _toasts,
+                        onClose: _closeToast,
+                      ),
+                    ),
+
+                    // 6. Panels from the top bar (click outside to close)
+                    if (_panel != _TopPanel.none) ...[
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => setState(() => _panel = _TopPanel.none),
+                        ),
+                      ),
+                      Positioned(
+                        top: 66,
+                        right: 20,
+                        bottom: 20,
+                        child: Align(
+                          alignment: Alignment.topRight,
+                          child: SingleChildScrollView(
+                            child: _panel == _TopPanel.system
+                                ? SystemPanel(
+                                    colors: c,
+                                    metrics: _metrics,
+                                    cpuHistory: List<double>.of(_cpuHistory),
+                                    host: service.hostInfo,
+                                    sessionUptime: service.appUptime,
+                                    dockerActive: service.dockerActive,
+                                    dockerBusy: dockerBusy,
+                                    onDockerToggle: _setDocker,
+                                    aiConnected:
+                                        false, // hard-coded until an Ollama check exists
+                                    wallpaper: _wallpaper,
+                                    onWallpaper: (w) =>
+                                        setState(() => _wallpaper = w),
+                                    onOpenSystemMonitor: _openSystemMonitor,
+                                  )
+                                : NotificationCenter(
+                                    colors: c,
+                                    entries: _history,
+                                    onClearAll: () =>
+                                        setState(() => _history.clear()),
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ],
+
+                    // 7. Top bar
+                    Positioned(
+                      top: 16,
+                      left: 20,
+                      right: 20,
+                      child: DesktopTopBar(
+                        colors: c,
+                        now: _now,
+                        metrics: _metrics,
+                        cpuHistory: _cpuHistory.sublist(
+                          _cpuHistory.length - 16,
+                        ),
+                        dockerActive: service.dockerActive,
+                        aiConnected:
+                            false, // hard-coded until an Ollama check exists
+                        systemPanelOpen: _panel == _TopPanel.system,
+                        unreadNotifications: _unread,
+                        onBellTap: () => _togglePanel(_TopPanel.notifications),
+                        onDomainTap: _switchDomain,
+                        onTelemetryTap: () => _togglePanel(_TopPanel.system),
+                        onLockTap: _confirmExamLock,
+                      ),
+                    ),
+
+                    // 8. Launcher (Space, or click the search bar / All apps)
+                    if (_launcherOpen)
+                      Positioned.fill(
+                        child: LauncherOverlay(
+                          colors: c,
+                          onOpen: _openApp,
+                          onAsk: (q) {
+                            setState(() => _launcherOpen = false);
+                            _openWindow('ai', question: q);
+                          },
+                          onClose: _closeLauncher,
+                        ),
+                      ),
                   ],
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-          ElevatedButton.icon(
-            onPressed: _isInitializing ? null : _initializeEfsProject,
-            icon: _isInitializing
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.obsidian),
-                  )
-                : const Icon(Icons.rocket_launch_rounded, size: 16),
-            label: Text(_isInitializing ? 'Initializing...' : 'Initialize EFS Project'),
-          ),
-        ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }
